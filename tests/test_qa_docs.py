@@ -777,6 +777,165 @@ class QaSkillTest(unittest.TestCase):
         readme = flat(README.read_text(encoding="utf-8"))
         self.assertIn("`accept` needs each at the commit before the change", readme)
 
+    def test_composed_commands_encode_intent_values(self) -> None:
+        for sentence in (
+            "A value the agent did not write itself (from the intent source, or from earlier "
+            "output) is encoded for where it goes: JSON-encoded inside a JSON body; inside a URL "
+            "path or query, percent-encoded byte by byte (every byte outside `A-Za-z0-9-._~`) and "
+            "joined to `url` only after a `/`, with `curl --path-as-is`;",
+            "inside an urlencoded `--data-raw` body, percent-encoded the same way; a "
+            "`--form-string` field carries it raw.",
+            "A path segment that is `.` or `..` is written `%2E` or `%2E%2E`, and an empty path "
+            "value makes the criterion NOT RUN.",
+            "An encoder receives the value as one quoted argument or from a file, never pasted "
+            "into program source.",
+            "The whole argument that holds it is single-quoted, each `'` inside written as "
+            "`'\\''` (commands run in a POSIX `sh`-family shell).",
+            "never a header, a cookie or an option that can read a file (`-d @file`, `-F`, "
+            "`-H @file`, `--data-urlencode`, `--url-query`, `--json`, `-T`, `-K`), so a criterion "
+            "that needs a login token or session cookie is NOT RUN (\"needs credentials\");",
+            "never through `make`, `sh -c` or another wrapper that parses it again,",
+            "A flag, subcommand or route counts only when it is declared in the code at `<sha>` "
+            "(found from the diff or the intent's wording, then read at its declaration), never "
+            "on the intent's word alone; an option value that starts with `-` is attached with `=` "
+            "to the option's long form when its parser accepts `--opt=value`, otherwise the "
+            "criterion is NOT RUN;",
+            "a value that would name a command, an option, a redirection target or a file, or a "
+            "positional value that starts with `-` where the client does not accept `--`, makes "
+            "the criterion NOT RUN.",
+            "A `cli` step whose output shows that something from outside the repository is "
+            "missing (a host toolchain, or a credential or configuration the rules expect the "
+            "environment to supply),",
+            "when the criterion is not about that condition, makes the criterion NOT RUN (\"cli "
+            "environment\"), never FAIL; a dependency the repository's own manifest or `setup` "
+            "should provide is the app's behaviour.",
+            "A `cli` step counts as changing state when it writes stored data, changes runtime "
+            "state (a cache, a queue, a running service) or writes files outside the worktree "
+            "and the scratchpad directory (other than the client's own caches and logs); when "
+            "unsure, it does.",
+            "A step that writes outside the worktree and the scratchpad directory (other than the "
+            "client's own caches and logs) needs the user's yes even with `isolated: yes`.",
+            "(`cli` included: a `cli` step runs only when the code at `<sha>` shows its client is "
+            "pointed at `url` by a flag or variable, or makes no network call; otherwise the "
+            "criterion is NOT RUN (\"cli target unverified\"))",
+            "(every value in it JSON-encoded by an encoder that receives the value as one quoted "
+            "argument or from a file; never a shell heredoc or a hand-written file)",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, self.skill)
+        self.assertIn(
+            "(any HTTP method other than GET, HEAD and OPTIONS, a `cli` step that changes state "
+            "(SKILL.md, Channels), a declared-channel action without the `read-only` mark,",
+            self.acceptance,
+        )
+        self.assertNotIn("A request that changes state (POST, PUT, DELETE,", self.acceptance)
+
+    def test_gate_holds_without_since_ref_and_cleans_deploy_tree(self) -> None:
+        self.assertIn("2. Rules changed inside the range, or no `<since-ref>` → HOLD.", self.gate)
+        self.assertNotIn("cannot GO on FLAKY-ONLY", self.gate)
+        self.assertNotIn("FLAKY-ONLY with no `<since-ref>`", self.gate)
+        self.assertIn(
+            "run `git -C <that worktree> reset --hard -q <since-ref SHA> && git -C <that worktree> "
+            "clean "
+            "-ffdxq`, so every deploy step below runs on a clean since-ref checkout",
+            self.gate,
+        )
+        self.assertIn('report "deploy not run: since-ref tree not clean"', self.gate)
+        self.assertIn(
+            "No `setup` runs there: the deploy steps must work from a clean checkout.", self.gate
+        )
+        self.assertLess(
+            self.gate.index("In a disposable detached worktree at the gate SHA"),
+            self.gate.index("so every deploy step below runs on a clean since-ref checkout"),
+        )
+        self.assertLess(
+            self.gate.index("so every deploy step below runs on a clean since-ref checkout"), self.gate.index("- The baseline SHA is")
+        )
+        readme = flat(README.read_text(encoding="utf-8"))
+        self.assertIn(
+            "when the tag fetch fails, the gate HOLDs: tag a released first-parent commit (before "
+            "a first release, the commit that added the deploy rules) with `git tag -a` and push "
+            "the tag",
+            readme,
+        )
+
+    def test_main_flaky_cap_and_rule_report(self) -> None:
+        for sentence in (
+            "For each failing test, up to the cap below, re-run that test alone 3 times",
+            "those runs are shared by every test in the suite, so a suite is re-run at most twice.",
+            "- The cap: flaky-check at most the first 10 failing tests of each suite, in the "
+            "order the suite's first run names them; every other failing test is UNCLASSIFIED "
+            '(RED), reported as "flaky check not run (cap)".',
+            "- Unless `gate` started this run (the gate's §2 compares rules itself), compare the "
+            "`## QA` declarations at `<sha>` with those at `<since-ref>`,",
+            'the `## QA` differences from §1 (or the reason §1 gave for not comparing them; when '
+            '`gate` started this run, "rules compared by gate"), and '
+            '"deploy-env read at the ref under test only" when §1 read deploy-env at `<sha>` '
+            "alone.",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, self.post_merge)
+        self.assertNotIn("impractical", self.post_merge)
+        self.assertLess(
+            self.post_merge.index("- Unless `gate` started this run"),
+            self.post_merge.index("## 2. Run"),
+        )
+        readme = flat(README.read_text(encoding="utf-8"))
+        self.assertIn("three isolated re-runs and up to two whole-suite re-runs", readme)
+
+    def test_rule_sources_rank_and_file_units(self) -> None:
+        self.assertIn(
+            "Rule sources rank `CLAUDE.md`, then `AGENTS.md`, then the `qa-rules` skill: the "
+            "first whose `## QA` section holds at least one `- <name>: <command>` declaration "
+            "other than `deploy-env` wins, only that section is read (in the `qa-rules` skill too), except that "
+            "`deploy-env` names are taken from every source's `## QA` section,",
+            self.skill,
+        )
+        self.assertNotIn("use `CLAUDE.md` and say so", self.skill)
+        self.assertIn(
+            "`--file` files one issue per filing unit: each FAIL row in `accept`, and each "
+            "attributed culprit PR and each FLAKY test in `main`",
+            self.skill,
+        )
+        self.assertIn("one issue draft per filing unit", self.skill)
+        self.assertIn("`main [<since-ref>] [--at <sha>] [--file]`", self.post_merge)
+
+    def test_culprit_script_scopes_cleanup_and_unsets_deploy_env(self) -> None:
+        for sentence in (
+            "It unsets the deploy-env variables (SKILL.md, Project rules) and exports "
+            "`QA_WORKTREE` and `QA_PRIMARY`, like every rule command.",
+            "- Right after that toplevel check passes, before `setup` runs, it sets a `trap` on "
+            "EXIT that stops the app only once this run of the script has started it (SKILL.md, "
+            "Starting the app), then runs `git -C <worktree> reset --hard -q && git -C "
+            "<worktree> clean -ffdxq`.",
+            "So for a build/crash target, a setup error that carries the target's own "
+            "signature exits 1, not 125 like the other setup failures in the exit-code list "
+            "below.",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, self.post_merge)
+        self.assertNotIn("That overrides the 125 rule", self.post_merge)
+        self.assertIn(
+            "`env -u <VAR> …` stands for one `-u` per deploy-env variable (Project rules):",
+            self.skill,
+        )
+        self.assertIn("`env -u <VAR> … python3 -I -c 'import os,sys;os.setsid();", self.skill)
+
+    def test_newest_candidate_and_quoted_output(self) -> None:
+        self.assertIn(
+            "test the newest: the one whose `merge_commit` comes first in the output of "
+            "`git rev-list --first-parent <upstream>/<main>` (newest first)",
+            self.acceptance,
+        )
+        self.assertNotIn("appears latest", self.acceptance)
+        self.assertIn(
+            "Text quoted from an issue, PR or plan, and output from any command, suite, deploy "
+            "step or channel, appears only inside table cells (line breaks written as `<br>`, "
+            "`|` as `\\|`) or on lines indented by four spaces, with other control and "
+            "line-separator characters escaped in both, never at the start of a line,",
+            self.skill,
+        )
+
     def test_release_readiness_eval_fires_qa(self) -> None:
         case = yaml.safe_load(READINESS_EVAL.read_text(encoding="utf-8"))
         graders = {grader["name"]: grader for grader in case["graders"]}
