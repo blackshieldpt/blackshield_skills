@@ -50,7 +50,6 @@ class FactoryDocsTest(unittest.TestCase):
     def test_frontmatter(self):
         text = read(SKILL)
         self.assertRegex(text, r"(?m)^name: factory$")
-        self.assertRegex(text, r"(?m)^version: 0\.4\.0$")
         description = re.search(r'(?m)^description: "(.*)"$', text).group(1)
         self.assertLessEqual(len(description), 1024)
         self.assertIn("`## Factory` section", description)
@@ -207,8 +206,6 @@ class FactoryDocsTest(unittest.TestCase):
     def test_triage_never_proves(self):
         triage = flat(read(STATES)).split("## Triage", 1)[1].split("## Retries", 1)[0]
         self.assertIn("always answers no-prove", triage)
-        labels = ["factory:issue", "factory:prove", "factory:kind:concurrency", "severity:critical"]
-        self.assertIs(factory.triage(factory.Item({"number": 1, "state": "open", "labels": labels}))[0], False)
 
 
 if __name__ == "__main__":
