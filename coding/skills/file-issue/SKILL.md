@@ -291,3 +291,13 @@ or that nothing was filed, and stop; the caller decides what follows (it resolve
 issue it asked for, and only names a side defect in its PR body). Otherwise do not start a
 fix; if the user wants one, that is
 `resolve-issue` with the new number.
+
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is `-`. Its `verdict` is one
+of `FILED`, `DUPLICATE`, `NOTHING-TO-FILE`, `DECLINED`, `STOPPED`. Its `artifacts` use
+`issue:`. Its `kind` lists the kinds of the findings it reported. Its `severity` is the
+highest severity of the findings it reported, mapped as this skill's row says, or `-` when
+it reported none. Its `escalate` follows this skill's row in that file.

@@ -151,6 +151,17 @@ repository, or pass it on standard input with `-`; never write into the audit ro
 If no confirmed vulnerabilities remain, say so explicitly. Do not claim the
 codebase is secure; summarize what was reviewed and what was not.
 
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `full`, `targeted`,
+`diff`. Its `verdict` is one of `FINDINGS`, `NO-FINDINGS`, `STOPPED`. Its `artifacts` are
+`-`. Its `kind` lists the kinds of the findings it reported. Its `severity` is the highest
+severity of the findings it reported, mapped as this skill's row says, or `-` when it
+reported none. Its `escalate` follows this skill's row in that file. When the user asked
+for the JSON output, the result block follows it, outside the JSON.
+
 ## Bundled resources
 
 - `references/audit-methodology.md`: detailed audit sequence, prioritization,

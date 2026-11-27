@@ -356,6 +356,16 @@ one, push and replace its body with `pr edit` — per `references/pr-and-merge.m
 unless asked; when asked, follow the merge sequence there and stop at the first failing
 step.
 
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `fix`, `close`. For
+`fix`, its `verdict` is one of `PR-OPEN`, `MERGED`, `FAILED`, `STOPPED`. For `close`, its
+`verdict` is one of `CLOSED`, `STOPPED`. Its `artifacts` use `issue:`, `pr:`, `branch:`,
+`sha:`. Its `kind` is `-`. Its `severity` is `-`. Its `escalate` follows this skill's row
+in that file.
+
 ## Additional resources
 
 - `references/testing.md`: evidence table, base-run and mutation rationale, path rules,

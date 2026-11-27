@@ -141,3 +141,13 @@ Finish by writing `plans/README.md` with the recommended execution order, depend
 ## Tone of the output
 
 You are advising, not selling. State findings plainly with evidence, flag uncertainty honestly, and prefer "not worth doing" verdicts over padding the list. A short list of high-confidence, high-leverage plans beats a long one.
+
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `audit`, `next`,
+`plan`. Its `verdict` is one of `PLANS-WRITTEN`, `AWAITING-SELECTION`, `NO-FINDINGS`,
+`STOPPED`. Its `artifacts` use `plan:`, `issue:`. Its `kind` lists the kinds of the
+findings it reported. Its `severity` is `-`. Its `escalate` follows this skill's row in
+that file.

@@ -73,3 +73,13 @@ qualifying plan with no `Premise verified` line through `coding:review-plan`.
 
 **Tone.** Report the verdict plainly with its evidence; a BLOCK that says what survives is
 worth more than an APPROVE given to be agreeable.
+
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `execute`,
+`review-merged`. For `execute`, its `verdict` is one of `APPROVE`, `BLOCK`, `STOPPED`. For
+`review-merged`, its `verdict` is one of `FINDINGS`, `CLEAN`, `STOPPED`. Its `artifacts`
+use `plan:`, `branch:`, `sha:`. Its `kind` is `-`. Its `severity` is `-`. Its `escalate`
+follows this skill's row in that file.

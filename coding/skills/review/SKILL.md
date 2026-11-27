@@ -289,6 +289,20 @@ or a reachable security hole → `critical`; other HIGH → `high`; MED → `med
 `low`. If the user wants a finding filed, that is `file-issue`; fixed, `resolve-issue`.
 Never start either unasked.
 
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `branch`, `pr`,
+`commit`, `range`, `paths`, `issue`. Its `verdict` is one of `APPROVE`, `REVISE`, `BLOCK`,
+`STOPPED`. Its `artifacts` use `pr:`, `issue:`, `sha:`. Its `kind` lists the kinds of the
+findings it reported. Its `severity` is the highest severity of the findings it reported,
+mapped as this skill's row says, or `-` when it reported none. Its `escalate` follows this
+skill's row in that file. The posted comment never includes the result block. With
+`--comment`, print the result block after the post's outcome, so it ends the run's last
+message. When fixes were requested, the `/coding:resolve-issue` line comes immediately
+before the result block.
+
 ## Invocation variants
 
 - Bare → branch vs default, incl. uncommitted, `standard`.

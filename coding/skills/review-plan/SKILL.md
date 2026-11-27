@@ -108,3 +108,11 @@ in the plan, by section; what the cold read and premise verifier found and
 which of it you accepted or rejected (with the reason); and which model ran each pass, or
 that it ran `unvetted`. State it plainly; REVISE or REJECT is a valid verdict, and better
 than a padded list of nits.
+
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is `-`. Its `verdict` is one
+of `READY`, `REVISE`, `REJECT`, `STOPPED`. Its `artifacts` use `plan:`. Its `kind` is `-`.
+Its `severity` is `-`. Its `escalate` follows this skill's row in that file.

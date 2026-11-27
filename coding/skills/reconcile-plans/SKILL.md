@@ -59,3 +59,11 @@ unintegrated, what's **unpushed** (merged only on the local default branch),
 `review-merged` (`coding:execute-plan`) has run on anything that stacked, and what is
 executable right now. State it plainly; "nothing is executable" or "retire this plan" is a
 valid outcome.
+
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is `-`. Its `verdict` is one
+of `RECONCILED`, `STOPPED`. Its `artifacts` use `plan:`. Its `kind` is `-`. Its `severity`
+is `-`. Its `escalate` follows this skill's row in that file.
