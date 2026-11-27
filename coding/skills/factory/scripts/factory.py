@@ -5,7 +5,8 @@ Run with `python3 -I`. Standard library only. Skill subcommands: `tick`,
 `triage <issue-number>`, `status`; each prints a short report ending with the
 result block defined in ../../_shared/result-contract.md. Runtime subcommands,
 run by the host's timers (references/runtime.md): `routine <name>`, `deploy`,
-`deploy-record <report>`, `cleanup`; each prints a short report without a block.
+`deploy-record <report>`, `cleanup`, and the operator's `release <issue-number>`; each
+prints a short report without a block.
 Exit 75 when another run holds the workspace lock, 1 when a run stopped (a
 skill subcommand whose verdict is `STOPPED` or that printed no result block, or a
 runtime subcommand that did not finish), 2 on a usage error, 0 otherwise.
@@ -63,6 +64,7 @@ SHA = re.compile(r"^[0-9a-f]{40,64}$")
 SHA1 = re.compile(r"^[0-9a-f]{40}$")
 UNATTENDED_MODES = {"acceptEdits", "auto", "bypassPermissions"}
 LIST_LIMIT = 1000
+EVENTS_TOO_MANY = 6  # forge.py's exit status for an issue with more label events than it reads
 LABEL_COLOR = "5319e7"
 PLAN_DIRS = ("plans", "advisor-plans")
 PLAN_FILE = re.compile(r"^(?:archive/)?[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
@@ -82,6 +84,11 @@ DEPLOY_PROMPT = "/coding:qa gate deploy"
 STALE_DAYS = 7
 CLEANUP_MAX = 50
 ITEM_LABEL = re.compile(r"^factory:(pr|revert-pr|plan|h|runs|shadow-level):[A-Za-z0-9+._-]+$")
+KIND_LABELS = {f"factory:{k}" for k in KINDS}
+FLAGS = ("claimed", "merging", "rebase", "merge-refused", "waiting", "merged-by-factory", "accept-failed")
+FLAG_LABELS = {f"factory:{f}" for f in FLAGS}
+DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+PINNED = re.compile(r"factory:(issue|plan|prove|needs-human|plan:[0-9]{3})")  # the labels whose events the engine reads
 UNBLOCK = {
     "stop-condition": "the step ended on one of its own stop rules; read its report in the routine log and fix what it names.",
     "cap-reached": "the step ran as often as the policy's step-runs cap allows without the item moving on; change the item or finish it by hand.",
@@ -161,6 +168,55 @@ def copy_back(src: str, dst: str, allow: re.Pattern | None = None, new_only: boo
     return copied
 
 
+def item_line(number: int, entry: dict) -> str:
+    """One line of the factory-items record: number kind state runs day plan flags escalated."""
+    flags = ",".join(f for f in FLAGS if f in entry["flags"]) or "-"
+    escalated = "-" if entry["escalated"] is None else str(int(entry["escalated"]))
+    return (f"{number} {entry['kind']} {entry['state']} {entry['runs']} {entry['day']} "
+            f"{entry['plan'] or '-'} {flags} {escalated}")
+
+
+def label_line(name: str, label_id: str, when: float) -> str:
+    """One line of the factory-labels record: name, the forge's id for it (- once deleted), epoch pinned."""
+    return f"{name} {label_id} {int(when)}"
+
+
+def parse_labels(lines: list[str]) -> dict:
+    """Each pinned label's (id, epoch) in the factory-labels record; the last valid line wins."""
+    pins = {}
+    for line in lines:
+        f = line.split(" ")
+        if (len(f) == 3 and PINNED.fullmatch(f[0]) and re.fullmatch(r"-|[A-Za-z0-9_=+/-]+", f[1])
+                and re.fullmatch(r"[0-9]+", f[2])):
+            pins[f[0]] = (f[1], int(f[2]))
+    return pins
+
+
+def parse_items(lines: list[str]) -> dict:
+    """Each item's entry in the factory-items record; the last valid line wins."""
+    items = {}
+    for line in lines:
+        f = line.split(" ")
+        if (len(f) != 8 or not re.fullmatch(r"[0-9]+", f[0]) or f[1] not in KINDS or f[2] not in STATES[f[1]]
+                or not re.fullmatch(r"[0-9]+", f[3]) or not DAY.match(f[4]) or not re.fullmatch(r"-|[0-9]{3}", f[5])
+                or not (f[6] == "-" or set(f[6].split(",")) <= set(FLAGS))
+                or not re.fullmatch(r"-|[0-9]+", f[7])):
+            continue
+        items[int(f[0])] = {"kind": f[1], "state": f[2], "runs": int(f[3]), "day": f[4],
+                            "plan": None if f[5] == "-" else f[5],
+                            "flags": set() if f[6] == "-" else set(f[6].split(",")),
+                            "escalated": None if f[7] == "-" else int(f[7])}
+    return items
+
+
+def event_time(text: str) -> float | None:
+    try:
+        when = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when.timestamp()
+
+
 def child_env() -> dict:
     """The environment of everything the engine starts, without the merge credential."""
     env = dict(os.environ)
@@ -224,17 +280,27 @@ class Env:
                 text += "\n"
             Path(path).write_text(text + "".join(p + "\n" for p in missing), encoding="utf-8")
 
-    def record_start(self, git_dir: str, day: str, number: int) -> None:
-        with open(os.path.join(git_dir, "factory-starts"), "a", encoding="utf-8") as fh:
-            fh.write(f"{day} {number}\n")
+    def record_item(self, git_dir: str, line: str) -> None:
+        with open(os.path.join(git_dir, "factory-items"), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
 
-    def starts(self, git_dir: str, day: str) -> int:
-        """Items this workspace started on day, from its own history (the forge's label search can lag)."""
+    def item_records(self, git_dir: str) -> dict:
+        """The workspace's record of each admitted item: the factory's state, never the labels."""
         try:
-            lines = Path(git_dir, "factory-starts").read_text(encoding="utf-8").splitlines()
+            return parse_items(Path(git_dir, "factory-items").read_text(encoding="utf-8").splitlines())
         except FileNotFoundError:
-            return 0
-        return len({line.split(" ", 1)[1] for line in lines if line.startswith(day + " ")})
+            return {}
+
+    def record_label(self, git_dir: str, line: str) -> None:
+        with open(os.path.join(git_dir, "factory-labels"), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
+    def label_pins(self, git_dir: str) -> dict:
+        """The forge id the workspace pinned for each factory label it reads events of, and when."""
+        try:
+            return parse_labels(Path(git_dir, "factory-labels").read_text(encoding="utf-8").splitlines())
+        except FileNotFoundError:
+            return {}
 
     def runner(self) -> list[str]:
         return shlex.split(os.environ.get("FACTORY_STEP_RUNNER", ""))
@@ -293,7 +359,7 @@ class Env:
         except (OSError, subprocess.TimeoutExpired):
             return None
         finally:
-            self.remove_tree(place)
+            self.remove_exchange(place, self.runner() if runner is None else runner)
 
     def collect(self, place: str, names: list[str], root: str, allow: re.Pattern | None = None,
                 new_only: bool = False) -> list[str]:
@@ -361,6 +427,18 @@ class Env:
         tmp.write_text("".join(line + "\n" for line in lines if line != gone), encoding="utf-8")
         os.replace(tmp, path)
 
+    def record_rejected(self, git_dir: str, number: int, commit: str) -> None:
+        with open(os.path.join(git_dir, "factory-rejected"), "a", encoding="utf-8") as fh:
+            fh.write(f"{number} {commit}\n")
+
+    def rejected(self, git_dir: str) -> set:
+        """Issues whose acceptance check failed; the staging deploy reads this, not the labels."""
+        try:
+            lines = Path(git_dir, "factory-rejected").read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return set()
+        return {line.split(" ", 1)[0] for line in lines if line.strip()}
+
     def record_accepted(self, git_dir: str, commit: str) -> None:
         with open(os.path.join(git_dir, "factory-accepted"), "a", encoding="utf-8") as fh:
             fh.write(f"{commit}\n")
@@ -426,6 +504,16 @@ class Env:
             shutil.rmtree(path, ignore_errors=True)
             if os.path.lexists(path):
                 raise Stop("stop-condition", f"{path} could not be removed")
+
+    def remove_exchange(self, place: str, runner: list[str]) -> None:
+        """Remove a step's exchange directory through its runner first (`<runner> --remove <dir>`,
+        which runs as root, so nothing the step made unwritable survives), then with the engine's
+        own removal, which stops when anything is left."""
+        if runner:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run([*runner, "--remove", place], stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=120, env=child_env())
+        self.remove_tree(place)
 
     def lock(self, git_dir: str) -> None:
         self._lock = open(os.path.join(git_dir, "factory.lock"), "w")
@@ -509,7 +597,11 @@ class Env:
 
 
 class Item:
+    """An issue as its labels show it (status, triage and admission read this view), or, from
+    from_record(), as the workspace's factory-items record holds it, which is what the tick decides from."""
+
     def __init__(self, record: dict):
+        self.record = record
         self.number = int(record["number"])
         self.open = record.get("state") == "open"
         self.labels = set(record.get("labels") or [])
@@ -536,13 +628,34 @@ class Item:
             self.problem = "a plan item needs exactly one factory:plan:NNN label"
         if self.state == "pr-open" and self.pr is None:
             self.problem = "a pr-open item needs exactly one factory:pr:N label"
+        self.flags = {l[len("factory:"):] for l in self.labels & FLAG_LABELS}
+        self.escalated = 0 if "factory:needs-human" in self.labels else None
+        self.day, self.recorded, self.saved = None, False, None
+
+    @classmethod
+    def from_record(cls, record: dict, entry: dict, head: tuple | None) -> "Item":
+        """The item as the workspace recorded it; its labels are kept only to update them for display.
+        head: (pull request, head commit) from factory-heads."""
+        item = cls({"number": record["number"], "state": record.get("state"), "labels": []})
+        item.record, item.labels = record, set(record.get("labels") or [])
+        item.kind, item.state, item.runs, item.day, item.plan = (entry["kind"], entry["state"], entry["runs"],
+                                                                 entry["day"], entry["plan"])
+        item.flags, item.escalated = set(entry["flags"]), entry["escalated"]
+        item.pr, item.head = head if head else (None, None)
+        item.problem, item.recorded = None, True
+        item.saved = item_line(item.number, item.entry())
+        return item
+
+    def entry(self) -> dict:
+        return {"kind": self.kind, "state": self.state, "runs": self.runs, "day": self.day, "plan": self.plan,
+                "flags": self.flags, "escalated": self.escalated}
 
     def _one(self, pattern: str):
         found = [m.group(1) for l in self.labels for m in [re.fullmatch(pattern, l)] if m]
         return found[0] if len(found) == 1 else None
 
     def flag(self, name: str) -> bool:
-        return f"factory:{name}" in self.labels
+        return self.escalated is not None if name == "needs-human" else name in self.flags
 
 
 def triage(item: Item) -> tuple[bool, str]:
@@ -626,7 +739,7 @@ def plan_status(root: str, plan: str) -> str:
 
 def facts_for_pr(env: Env, ctx: dict, item: Item) -> dict:
     view = env.forge("pr", "view", item.pr, "--repo", ctx["repo"])
-    if (view.get("state") != "open" or view.get("base") != ctx["main"] or view.get("author") != ctx["login"]
+    if (view.get("state") != "open" or view.get("base") != ctx["main"] or view.get("author") != ctx["step"]
             or item.number not in (view.get("closing_issues") or [])
             or not re.fullmatch(rf"[a-z]+/{item.number}-[A-Za-z0-9._/-]*", view.get("head", ""))):
         raise Stop("needs-decision", "the pull request is not an open pull request into main by the factory's identity")
@@ -677,32 +790,44 @@ class Tick:
         self.merge_level = "pr"
         self.isolated = False
         self.docs: tuple[str, str] | None = None
+        self.pins: dict = {}
 
     # -- forge writes ---------------------------------------------------
     def ensure_label(self, name: str) -> None:
         self.env.forge("label", "create", name, "--repo", self.ctx["repo"], "--description",
                        "coding:factory state", "--color", LABEL_COLOR, "--if-not-exists")
 
+    def save(self, item: Item) -> None:
+        """Append the item's entry to the workspace's factory-items record when it changed."""
+        if item.recorded:
+            line = item_line(item.number, item.entry())
+            if line != item.saved:
+                self.env.record_item(self.git_dir, line)
+                item.saved = line
+
     def relabel(self, item: Item, add: list[str], remove: list[str]) -> None:
+        """Change the item's flags in the record and its labels, which only display them."""
+        gone = {l[len("factory:"):] for l in remove if l in FLAG_LABELS and l not in add}
+        new = {l[len("factory:"):] for l in add if l in FLAG_LABELS}
         remove = [l for l in remove if l in item.labels and l not in add]
         add = [l for l in add if l not in item.labels]
-        if not add and not remove:
-            return
-        for name in add:
-            self.ensure_label(name)
-        args = ["issue", "edit", str(item.number), "--repo", self.ctx["repo"]]
-        for name in add:
-            args += ["--add-label", name]
-        for name in remove:
-            args += ["--remove-label", name]
-        self.env.forge(*args)
-        item.labels = (item.labels - set(remove)) | set(add)
+        if add or remove:
+            for name in add:
+                self.ensure_label(name)
+            args = ["issue", "edit", str(item.number), "--repo", self.ctx["repo"]]
+            for name in add:
+                args += ["--add-label", name]
+            for name in remove:
+                args += ["--remove-label", name]
+            self.env.forge(*args)
+            item.labels = (item.labels - set(remove)) | set(add)
+        item.flags = (item.flags - gone) | new
+        self.save(item)
 
     def set_state(self, item: Item, state: str, also: tuple = ()) -> None:
-        old = [l for l in item.labels if l.startswith("factory:state:") or l.startswith("factory:runs:")
-               or l == "factory:waiting" or l in also]
-        self.relabel(item, [f"factory:state:{state}"], old)
+        old = [l for l in item.labels if l.startswith("factory:state:") or l.startswith("factory:runs:")]
         item.state, item.runs = state, 0
+        self.relabel(item, [f"factory:state:{state}"], old + ["factory:waiting", *also])
         if state == "done":
             self.finish(item)
 
@@ -730,7 +855,9 @@ class Tick:
                 + "Remove the `factory:needs-human` label to let the factory run this step again.\n\n"
                 f"{mentions}\n")
         self.comment(item.number, text)
-        drop = [l for l in item.labels if l in ("factory:claimed", "factory:merging") and l not in keep or l.startswith("factory:runs:")]
+        drop = [l for l in ("factory:claimed", "factory:merging") if l not in keep]
+        drop += [l for l in item.labels if l.startswith("factory:runs:")]
+        item.runs, item.escalated = 0, int(self.env.now())
         self.relabel(item, ["factory:needs-human"], drop)
         try:
             args = ["issue", "edit", str(item.number), "--repo", self.ctx["repo"]]
@@ -744,7 +871,9 @@ class Tick:
             self.escalated = reason
 
     def release(self, item: Item) -> None:
-        """Best effort, before a credential refusal stops the tick."""
+        """Before a credential refusal stops the tick: the record first, then the labels, best effort."""
+        item.flags -= {"claimed", "merging"}
+        self.save(item)
         try:
             self.relabel(item, [], ["factory:claimed", "factory:merging"])
         except Stop:
@@ -800,17 +929,181 @@ class Tick:
             raise Stop("stop-condition", f"more than {LIST_LIMIT - 1} issues carry {label}")
         return [r for r in records if label in (r.get("labels") or [])]
 
-    def items(self) -> list[Item]:
+    def accounts(self) -> None:
+        """The steps' forge account must be another than the engine's, and neither may be a maintainer."""
+        if self.env.runner():
+            self.ctx["step"] = os.environ.get("FACTORY_STEP_LOGIN", "")
+            if not self.ctx["step"] or self.ctx["step"].lower() == self.ctx["login"].lower():
+                raise Stop("not-run", "FACTORY_STEP_LOGIN must name the steps' own forge account, not the engine's")
+        else:
+            self.ctx["step"] = self.ctx["login"]  # without a runner a step runs with the engine's own token
+        if {self.ctx["login"].lower(), self.ctx["step"].lower()} & {m.lower() for m in self.policy["maintainers"]}:
+            raise Stop("stop-condition", "the policy's maintainers name the factory's own forge account")
+
+    def maintainer(self, login: str) -> bool:
+        return login.lower() in {m.lower() for m in self.policy["maintainers"]}
+
+    def pin_labels(self) -> None:
+        """Pin each factory label whose events the engine reads to the forge's id for it, the first
+        time the engine lists it. A pinned label renamed, recreated or deleted is pinned afresh, so
+        its earlier events no longer count."""
+        self.pins = self.env.label_pins(self.git_dir)
+        found = self.env.forge("label", "list", "--repo", self.ctx["repo"], "--limit", str(LIST_LIMIT)) or []
+        if len(found) >= LIST_LIMIT:
+            self.notes.append(f"the repository has more than {LIST_LIMIT - 1} labels; the factory's label pins were not checked")
+            return
+        current = {l.get("name", ""): str(l.get("id") or "") for l in found if isinstance(l, dict)}
+        for name, (pinned, _when) in sorted(self.pins.items()):
+            if pinned != "-" and current.get(name) != pinned:
+                self.env.record_label(self.git_dir, label_line(name, "-", self.env.now()))
+                self.notes.append(f"the factory label {name} was renamed, recreated or deleted; its earlier events no longer count")
+        pins = self.env.label_pins(self.git_dir)
+        for name, label_id in sorted(current.items()):
+            if PINNED.fullmatch(name) and pins.get(name, ("-", 0))[0] == "-":
+                if not label_id:
+                    raise Stop("stop-condition", f"the forge gave no id for the label {name}")
+                self.env.record_label(self.git_dir, label_line(name, label_id, self.env.now()))
+        self.pins = self.env.label_pins(self.git_dir)
+
+    def events(self, number: int) -> tuple[list[dict] | None, bool]:
+        """(the issue's label events, whether the adapter refused them as too many); the events are
+        None when the forge could not list them, so only that issue waits."""
+        try:
+            found = self.env.forge("issue", "events", str(number), "--repo", self.ctx["repo"]) or []
+        except Stop as exc:
+            if exc.reason == "auth":
+                raise
+            if exc.code == EVENTS_TOO_MANY:
+                return None, True
+            self.notes.append(f"issue {number}: its label events could not be read; it waits")
+            return None, False
+        return [e for e in found if isinstance(e, dict)], False
+
+    def pinned(self, name: str) -> str:
+        pin = self.pins.get(name)
+        return pin[0] if pin and pin[0] != "-" else ""
+
+    def items(self) -> tuple[list[Item], list[Item]]:
+        """(the recorded items that are neither done nor escalated, the issues that may be admitted:
+        a kind label and no record, or a record still in its kind's first state)."""
         seen = {}
         for kind in KINDS:
             for record in self.listed(f"factory:{kind}"):
                 seen[int(record["number"])] = record
-        out = [Item(r) for _, r in sorted(seen.items())]
-        return [i for i in out if not i.flag("needs-human") and i.state != "done"]
+        entries, heads = self.env.item_records(self.git_dir), self.env.heads(self.git_dir)
+        items, fresh = [], [Item(r) for n, r in sorted(seen.items()) if n not in entries]
+        for number, entry in sorted(entries.items()):
+            if entry["state"] == "done" or (entry["escalated"] is not None and number not in seen):
+                continue
+            record = seen.get(number)
+            if record is None:
+                try:
+                    record = self.env.forge("issue", "view", str(number), "--repo", self.ctx["repo"])
+                except Stop as exc:
+                    if exc.reason == "auth":
+                        raise
+                    if not entry["flags"] & {"claimed", "merging"}:
+                        self.notes.append(f"issue {number}: it could not be read; it waits")
+                        continue
+                    self.escalate_unread(Item.from_record({"number": number, "state": "open", "labels": []},
+                                                          entry, heads.get(number)))
+                    continue
+            item = Item.from_record(record, entry, heads.get(number))
+            if item.escalated is not None and not self.released(item):
+                continue
+            if item.state == INITIAL[item.kind]:
+                fresh.append(Item(record))
+            else:
+                items.append(item)
+        return items, sorted(fresh, key=lambda i: i.number)
+
+    def escalate_unread(self, item: Item) -> None:
+        """A recorded item in the middle of a step whose issue the forge cannot show: escalate it by
+        number only, never resume or recover its step from the stand-in record; a merge intent stays
+        for a later tick or a person to reconcile."""
+        why = "the forge could not show this issue while the workspace recorded it in the middle of a step"
+        try:
+            self.escalate(item, "needs-decision", "-", None, mark=False, keep=("factory:merging",), extra=f"Why it stopped: {why}.")
+        except Stop as exc:
+            if exc.reason == "auth":
+                raise
+            item.runs, item.escalated = 0, int(self.env.now())
+            self.save(item)
+            self.notes.append(f"issue {item.number}: {why}; recorded as escalated, the forge refused the comment")
+
+    def released(self, item: Item) -> bool:
+        """An escalated item runs again once a maintainer removed factory:needs-human after it escalated:
+        after the label's latest addition in the issue's timeline, and later than the recorded escalation."""
+        events = None if "factory:needs-human" in item.labels else self.events(item.number)[0]
+        if events is None:
+            return False
+        ours = [e for e in events if self.pinned("factory:needs-human") and e.get("label_id") == self.pinned("factory:needs-human")]
+        added = max((k for k, e in enumerate(ours) if e.get("event") == "labeled"), default=len(ours))
+        since = max(item.escalated, self.pins.get("factory:needs-human", ("-", 0))[1])  # neither before the escalation nor before the pin
+        for event in ours[added + 1:]:
+            when = event_time(event.get("created_at"))
+            if self.maintainer(event.get("actor") or "") and when is not None and when > since:
+                item.escalated = None
+                self.notes.append(f"issue {item.number}: a maintainer removed factory:needs-human; it runs again")
+                return True
+        self.relabel(item, ["factory:needs-human"], [])  # the label displays the record's escalation
+        return False
+
+    def admitted(self, item: Item) -> bool:
+        """Whether a maintainer added each factory kind and plan label the issue carries: the latest
+        event on each must be its `labeled` event by a maintainer. A label someone else added is removed;
+        one whose latest event is no addition (the timeline disagrees with the labels) waits, kept.
+        Events count by the label's pinned forge id, and only once the workspace had pinned it."""
+        names = [l for l in item.labels if l in KIND_LABELS or re.fullmatch(r"factory:plan:[0-9]{3}", l)]
+        if not any(n in KIND_LABELS for n in names):
+            return False
+        events, capped = self.events(item.number)
+        if capped:
+            self.relabel(item, [], names)
+            self.notes.append(f"issue {item.number}: not admitted: it has more label events than the factory reads; "
+                              f"its factory labels were removed")
+            return False
+        if events is None:
+            return False
+        ids = {self.pinned(n): n for n in names if self.pinned(n)}
+        last = {}
+        for event in events:
+            if event.get("label_id") in ids:
+                last[ids[event["label_id"]]] = event
+        unseen = [n for n in names if (last.get(n) or {}).get("event") != "labeled"]
+        foreign = [n for n in names if n not in unseen and not self.maintainer(last[n].get("actor") or "")]
+        early = [n for n in names if n not in unseen and n not in foreign
+                 and not (event_time(last[n].get("created_at")) or 0) > self.pins[n][1]]
+        if foreign or early:
+            self.relabel(item, [], foreign + early)
+        if foreign:
+            self.notes.append(f"issue {item.number}: not admitted: no maintainer added {', '.join(sorted(foreign))}")
+        if early:
+            self.notes.append(f"issue {item.number}: not admitted: {', '.join(sorted(early))} was added before the "
+                              f"workspace first saw the label; a maintainer adds it again")
+        if unseen:
+            self.notes.append(f"issue {item.number}: not admitted: the timeline shows no addition of {', '.join(sorted(unseen))}")
+        return not foreign and not unseen and not early
+
+    def admit(self, fresh: Item) -> dict:
+        """Record the item in the workspace, counted against today's items-per-day, and take its first step."""
+        kinds = [k for k in KINDS if f"factory:{k}" in fresh.labels]
+        entry = {"kind": kinds[0] if kinds else "issue", "state": INITIAL[kinds[0] if kinds else "issue"],
+                 "runs": 0, "day": self.env.today(), "plan": fresh.plan, "flags": set(), "escalated": None}
+        item = Item.from_record(fresh.record, entry, None)
+        self.relabel(item, [f"factory:day:{self.env.today()}"], [])
+        if len(kinds) != 1 or (item.kind == "plan" and item.plan is None):
+            self.escalate(item, "stop-condition", "-", None)
+            return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
+        if item.kind == "prove":
+            self.escalate(item, "needs-decision", "-", None)
+            return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
+        self.set_state(item, first_state(item))
+        return self.step(item)
 
     def started_today(self) -> int:
         day = self.env.today()
-        return max(len(self.listed(f"factory:day:{day}")), self.env.starts(self.git_dir, day))
+        return sum(1 for entry in self.env.item_records(self.git_dir).values() if entry["day"] == day)
 
     def classify(self, item: Item) -> dict:
         facts = facts_for_pr(self.env, self.ctx, item)
@@ -899,8 +1192,6 @@ class Tick:
         return None
 
     def merge_candidate(self, item: Item):
-        if self.env.heads(self.git_dir).get(item.number) != (item.pr, item.head):
-            raise Stop("needs-decision", "the pull request and head in the item's labels are not the ones the workspace recorded")
         cls = self.classify(item)
         self.relabel(item, [f"factory:shadow-level:{cls['level']}"],
                      [l for l in item.labels if l.startswith("factory:shadow-level:")
@@ -922,16 +1213,15 @@ class Tick:
         self.setup(need_workspace=True)
         if not self.policy.get("enabled"):
             return {"verdict": "DISABLED", "artifacts": []}
-        if self.policy["mode"] == "live":
+        if self.policy["mode"] == "live" or os.environ.get("FACTORY_MERGE_TOKEN"):
             if os.environ.get("FACTORY_STEP_ISOLATED") != "1" or not self.env.runner():
-                raise Stop("not-run", "live mode needs FACTORY_STEP_RUNNER and FACTORY_STEP_ISOLATED=1: steps must run isolated from the engine")
+                raise Stop("not-run", "live mode, and any tick that holds FACTORY_MERGE_TOKEN, needs FACTORY_STEP_RUNNER "
+                           "and FACTORY_STEP_ISOLATED=1: steps must run isolated from the engine")
             if self.env.runner_uid() in (None, 0, self.env.uid()):
                 raise Stop("not-run", "the step runner did not run its probe as another, unprivileged user")
-        items = self.items()
-        for item in items:
-            if item.problem:
-                self.escalate(item, "stop-condition", "-", None)
-                return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
+        self.accounts()
+        self.pin_labels()
+        items, fresh = self.items()
         for item in items:
             if item.flag("claimed"):
                 self.escalate(item, "needs-decision" if item.flag("merging") else "not-run", f"merge pull request {item.pr}: a previous tick did not record the outcome" if item.flag("merging") else "a previous tick did not finish", None, keep=("factory:merging",))
@@ -962,14 +1252,12 @@ class Tick:
                 sha = self.guarded(item, self.merge_candidate)
                 if sha:
                     return self.merge(item, sha)
-        fresh = [i for i in items if i.state == INITIAL[i.kind] and i.open]
+        fresh = [i for i in fresh if i.open]
         if fresh and self.started_today() < self.policy["items-per-day"]:
-            item = fresh[0]
-            self.env.record_start(self.git_dir, self.env.today(), item.number)
-            self.relabel(item, [f"factory:day:{self.env.today()}"], [])
-            self.set_state(item, first_state(item))
-            return self.step(item)
-        if fresh:
+            for item in fresh:
+                if self.admitted(item):
+                    return self.admit(item)
+        elif fresh:
             self.notes.append("the items-per-day budget is spent; new items wait for tomorrow")
         return {"verdict": "IDLE", "artifacts": []}
 
@@ -1066,7 +1354,8 @@ class Tick:
                 self.set_state(item, value, also=("factory:claimed", "factory:rebase"))
             elif action == "retry":
                 old = [l for l in item.labels if l.startswith("factory:runs:")]
-                self.relabel(item, [f"factory:runs:{item.runs + 1}"], old + ["factory:claimed"])
+                item.runs += 1
+                self.relabel(item, [f"factory:runs:{item.runs}"], old + ["factory:claimed"])
             else:
                 skipped = self.on_failure(item, state, block)
                 self.escalate(item, value, prompt, block, extra=skipped or "")
@@ -1078,7 +1367,7 @@ class Tick:
         finally:
             try:
                 if self.place != self.work:
-                    self.env.remove_tree(self.place)
+                    self.env.remove_exchange(self.place, self.env.runner())
             finally:
                 self.reset()
         artifacts = [f"issue:{item.number}"]
@@ -1103,7 +1392,7 @@ class Tick:
             if (view.get("state") != "open" or view.get("base") != self.ctx["main"]
                     or item.number not in (view.get("closing_issues") or [])
                     or not re.fullmatch(rf"[a-z]+/{item.number}-[A-Za-z0-9._/-]*", view.get("head", ""))
-                    or view.get("author") != self.ctx["login"]
+                    or view.get("author") != self.ctx["step"]
                     or not SHA1.match(view.get("head_sha", ""))):
                 raise Stop("needs-decision", "the reported pull request is not an open fix for this issue on main")
             self.env.record_head(self.git_dir, item.number, prs[0], view["head_sha"])
@@ -1111,10 +1400,12 @@ class Tick:
             self.relabel(item, [f"factory:pr:{prs[0]}", f"factory:h:{view['head_sha']}"], old)
             item.pr, item.head = prs[0], view["head_sha"]
         elif (item.kind, state) == ("issue", "accepting"):
+            merged = self.recorded_merge(item)
             if self.docs and f"sha:{self.docs[1]}" not in typed:
                 raise Stop("needs-decision", "qa main reported another commit than the merge it was asked to check")
-            commits = [c for c, (n, _lvl) in self.env.merge_records(self.git_dir).items() if n == str(item.number)]
-            self.env.record_accepted(self.git_dir, commits[-1] if commits else "-")
+            if self.docs and merged and self.docs[1] != merged:
+                raise Stop("needs-decision", "qa main checked another merge than the one the workspace recorded for this item")
+            self.env.record_accepted(self.git_dir, merged or "-")
         elif (item.kind, state) == ("plan", "executing"):
             branches = [t[7:] for t in typed if t.startswith("branch:")]
             if len(branches) != 1 or not re.fullmatch(rf"advisor/{item.plan}-[A-Za-z0-9._-]+", branches[0]):
@@ -1143,6 +1434,11 @@ class Tick:
                          f"Delivered by coding:verify-formal for #{item.number}. Opened by coding:factory "
                          "for a person to review and merge.\n")
 
+    def recorded_merge(self, item: Item) -> str | None:
+        """The item's latest merge in the workspace's factory-merges record."""
+        commits = [c for c, (n, _lvl) in self.env.merge_records(self.git_dir).items() if n == str(item.number)]
+        return commits[-1] if commits else None
+
     def open_pr(self, item: Item, branch: str, title: str, body: str, label: str = "pr") -> str:
         self.env.git("push", "-q", "origin", f"refs/heads/{branch}:refs/heads/{branch}")
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
@@ -1154,15 +1450,17 @@ class Tick:
         finally:
             os.unlink(path)
         number = str(pr["number"])
-        self.relabel(item, [f"factory:{label}:{number}"], [])
         if label == "pr":
+            self.env.record_head(self.git_dir, item.number, number, "-")
             item.pr = number
+        self.relabel(item, [f"factory:{label}:{number}"], [])
         return number
 
     def on_failure(self, item: Item, state: str, block: dict | None) -> str | None:
         if (item.kind, state) != ("issue", "accepting") or block is None or block["verdict"] not in ("REJECT", "RED"):
             return
         why = "qa accept rejected" if block["verdict"] == "REJECT" else "qa main found the default branch red at the merge of"
+        self.env.record_rejected(self.git_dir, item.number, self.recorded_merge(item) or "-")
         self.relabel(item, ["factory:accept-failed"], [])
         if block["verdict"] == "RED" and not (self.docs and f"sha:{self.docs[1]}" in block["artifacts"].split(" ")):
             return "No revert pull request was opened: qa main did not report the merge commit it was asked to check."
@@ -1196,10 +1494,9 @@ class Tick:
 
     def finish(self, item: Item) -> None:
         drop = [l for l in item.labels if l == f"factory:{item.kind}" or l.startswith("factory:runs:")
-                or l.startswith("factory:h:") or l.startswith("factory:shadow-level:")
-                or l in ("factory:rebase", "factory:merge-refused", "factory:merging", "factory:claimed",
-                         "factory:waiting")]
-        self.relabel(item, [], drop)
+                or l.startswith("factory:h:") or l.startswith("factory:shadow-level:")]
+        self.relabel(item, [], drop + ["factory:rebase", "factory:merge-refused", "factory:merging", "factory:claimed",
+                                       "factory:waiting"])
         if item.open:
             self.env.forge("issue", "close", str(item.number), "--repo", self.ctx["repo"])
 
@@ -1326,7 +1623,7 @@ def run_routine(env: Env, name: str) -> tuple[str, int]:
             return f"routine {name}: no valid result block", 1
         copied = env.collect(place, names, tick.root, new_only=True) if names else []
     finally:
-        env.remove_tree(place)
+        env.remove_exchange(place, env.runner())
     lines = [f"routine {name}: {block['verdict']}" + (f" (cost {cost} USD)" if cost is not None else "")]
     lines += [f"- copied {rel}" for rel in copied]
     return "\n".join(lines), 1 if block["verdict"] == "STOPPED" else 0
@@ -1368,12 +1665,12 @@ def run_deploy(env: Env) -> tuple[str, int]:
     held = [c for c in commits if merges.get(c, (None, None))[1] != "merge+staging"]
     if held:
         return hold(env, tick.git_dir, head, f"{len(held)} of {len(commits)} commits were not merged by the factory at merge+staging")
-    accepted = env.accepted(tick.git_dir)
+    accepted, rejected = env.accepted(tick.git_dir), env.rejected(tick.git_dir)
+    items = env.item_records(tick.git_dir)
     for c in commits:
-        labels = env.forge("issue", "view", merges[c][0], "--repo", tick.ctx["repo"]).get("labels") or []
-        if "factory:accept-failed" in labels:
+        if merges[c][0] in rejected:
             return hold(env, tick.git_dir, head, f"issue {merges[c][0]} failed its acceptance check")
-        if "factory:state:accepting" in labels or c not in accepted:
+        if (items.get(int(merges[c][0])) or {}).get("state") == "accepting" or c not in accepted:
             if state is None or state[1] != head or state[0] == "failed":
                 state = ("waiting", head, env.now())
                 env.record_deploy_state(tick.git_dir, state)
@@ -1389,7 +1686,7 @@ def run_deploy(env: Env) -> tuple[str, int]:
         env.record_deploy_state(tick.git_dir, ("failed", head, env.now()))
         text, _cost = env.drive(DEPLOY_PROMPT, tick.policy["usd-per-step"], place, runner=runner)
     finally:
-        env.remove_tree(place)
+        env.remove_exchange(place, runner)
     return record_deploy(env, tick.git_dir, tick.ctx["main"], text or "", head)
 
 
@@ -1421,6 +1718,20 @@ def record_from_file(env: Env, path: str) -> tuple[str, int]:
     return record_deploy(env, tick.git_dir, tick.ctx["main"], Path(path).read_bytes().decode("utf-8"), None)
 
 
+def run_release(env: Env, number: int) -> tuple[str, int]:
+    """The operator's release of an escalated item: the next tick runs its step again."""
+    tick = Tick(env)
+    tick.setup(need_workspace=True)
+    entry = env.item_records(tick.git_dir).get(number)
+    if entry is None or entry["escalated"] is None:
+        return f"release: issue {number} is not escalated", 1
+    record = env.forge("issue", "view", str(number), "--repo", tick.ctx["repo"])
+    item = Item.from_record(record, entry, None)
+    item.escalated = None
+    tick.relabel(item, [], ["factory:needs-human"])
+    return f"release: issue {number} runs again on the next tick", 0
+
+
 def run_cleanup(env: Env) -> tuple[str, int]:
     """Delete day labels older than STALE_DAYS and per-item labels no unfinished item carries."""
     tick = Tick(env)
@@ -1441,6 +1752,8 @@ def run_cleanup(env: Env) -> tuple[str, int]:
             break
     for name in stale:
         env.forge("label", "delete", name, "--repo", repo)
+        if PINNED.fullmatch(name):
+            env.record_label(tick.git_dir, label_line(name, "-", env.now()))
     return f"cleanup: deleted {len(stale)} labels" + "".join(f"\n- {n}" for n in stale), 0
 
 
@@ -1466,6 +1779,8 @@ def main(argv: list[str] | None = None, env: Env | None = None) -> int:
     rec = sub.add_parser("deploy-record")
     rec.add_argument("report")
     sub.add_parser("cleanup")
+    rel = sub.add_parser("release")
+    rel.add_argument("number", type=int)
     args = ap.parse_args(argv)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a runner's timeout still runs the finally blocks
     env = env or Env()
@@ -1483,6 +1798,8 @@ def main(argv: list[str] | None = None, env: Env | None = None) -> int:
         text, code = runtime(run_deploy, env)
     elif args.cmd == "deploy-record":
         text, code = runtime(record_from_file, env, args.report)
+    elif args.cmd == "release":
+        text, code = runtime(run_release, env, args.number)
     else:
         text, code = runtime(run_cleanup, env)
     print(text)

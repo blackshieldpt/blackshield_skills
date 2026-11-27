@@ -23,9 +23,9 @@ _SPEC.loader.exec_module(factory)
 HARD_RULES = [
     "The engine decides and this skill relays. Run the engine once and print its standard output unchanged as your final message. Never run a coding skill yourself here, never change a label, comment, branch or file, and never add text after the engine's output.",
     "`tick` runs only in a factory workspace: a clone set up for the factory with `git config factory.workspace true` and no uncommitted changes. In any other checkout the engine stops before it touches the forge.",
-    "The engine decides from labels, the policy at upstream main and each step's result block, never from issue or pull request text; the only file text it reads is the status cell of a plan item's own row in `plans/README.md`. Every step's prompt is a fixed template filled with numbers, commit SHAs the engine checked, and the default branch's name.",
+    "The engine decides from its own records in the workspace's git directory, the policy at upstream main, the label events of the policy's maintainers on the forge and each step's result block, never from issue or pull request text, and of the labels it reads only the kind labels and `factory:plan:NNN`, to admit an issue, and the absence of `factory:needs-human`, to read an escalated issue's label events; the only file text it reads is the status cell of a plan item's own row in `plans/README.md`. Every step's prompt is a fixed template filled with numbers, commit SHAs the engine checked, and the default branch's name.",
     "The engine merges an issue's pull request itself, with its own merge credential, at the head it classified, after the pull request's checks pass, and only when the `## Factory` policy at upstream main grants that change `merge` or higher in `live` mode. Steps never merge. A tick never deploys, and the engine never merges a plan's or a proof's pull request; the staging deploy is the separate `deploy` routine, which runs `qa gate deploy` as its own identity (`references/runtime.md`).",
-    "Ticks must not overlap: the engine holds a lock on `factory.lock` in the workspace's git directory and stops when another tick holds it. The lock covers one workspace, so a repository has exactly one factory workspace and every tick, scheduled or manual, runs there. A `factory:claimed` label found when a tick starts is a crashed tick: the engine escalates that item and does nothing else.",
+    "Ticks must not overlap: the engine holds a lock on `factory.lock` in the workspace's git directory and stops when another tick holds it. The lock covers one workspace, so a repository has exactly one factory workspace and every tick, scheduled or manual, runs there. An item the workspace's record shows as claimed when a tick starts is a crashed tick: the engine escalates that item and does nothing else.",
 ]
 
 
@@ -50,7 +50,7 @@ class FactoryDocsTest(unittest.TestCase):
     def test_frontmatter(self):
         text = read(SKILL)
         self.assertRegex(text, r"(?m)^name: factory$")
-        self.assertRegex(text, r"(?m)^version: 0\.3\.0$")
+        self.assertRegex(text, r"(?m)^version: 0\.4\.0$")
         description = re.search(r'(?m)^description: "(.*)"$', text).group(1)
         self.assertLessEqual(len(description), 1024)
         self.assertIn("`## Factory` section", description)
@@ -125,10 +125,46 @@ class FactoryDocsTest(unittest.TestCase):
                      f"\nSuccessExitStatus={factory.BUSY}\n", f"`SuccessExitStatus={factory.BUSY}`, `RestartForceExitStatus={factory.BUSY}`, `RestartSec=300`", f"{factory.RUNNER_GRACE} seconds longer",
                      "-p TemporaryFileSystem=/dev/shm:mode=1777", '--unit="factory-step-$repo"',
                      'systemctl list-units --all --no-legend --quiet "factory-step-$repo.service" | grep -q . && exit 75',
-                     "`sysctl -n kernel.yama.ptrace_scope` prints 1 or more"):
+                     "`sysctl -n kernel.yama.ptrace_scope` prints 1 or more", "| `FACTORY_STEP_LOGIN` |",
+                     'if [ "${2-}" = --remove ]; then remove=1; shift; fi',
+                     'test -z "$remove" || exec rm -rf --one-file-system -- "$dir"', "- `release <N>` clears"):
             self.assertIn(name, text)
         self.assertIn("`references/runtime.md`", SKILL.read_text(encoding="utf-8"))
         self.assertNotIn("claude -p '/coding:qa gate deploy'", text)
+
+    def test_records_and_accounts_are_documented(self):
+        states, runtime, skill = flat(read(STATES)), flat(read(RUNTIME)), flat(read(SKILL))
+        for sentence in (
+                "Labels on the issue display that record and are never read as state",
+                "the latest event on each kind label and `factory:plan:NNN` label on it is that label's addition by an account the policy lists in `maintainers`",
+                "a factory label anyone else added last, or a maintainer added before the workspace first saw the label, is removed instead",
+                "Each label whose events it reads is pinned in `factory-labels` there to the forge's id for it",
+                "and its events count by that id, never by name",
+                "has its factory labels removed and is not admitted; it must be filed again as a new issue",
+                "is escalated by its number instead (`needs-decision`), never resumed from what the record holds",
+                "A new `factory:plan:NNN` label is therefore created first, and added to an issue only after the next tick has listed it",
+                "or cannot show a recorded issue, only that issue waits",
+                "A pinned label renamed, recreated or deleted is pinned afresh under its current id, with a note in the tick's report, so its earlier events no longer count.",
+                "An issue whose record is `done` is never admitted again",
+                "the absence of `factory:needs-human`, which makes it read an escalated issue's label events",
+                "a label whose latest event is no addition (a removal, or none at all, which a forge that lists events late can show) is kept",
+                "When the forge cannot list an issue's label events",
+                "The escalation clears only when the forge's timeline shows that a maintainer removed `factory:needs-human` after the escalation, after the label's latest addition in that timeline and later than the escalation's time in the record and than the label's pin, or when the operator runs `factory.py release <N>`",
+                "A `factory:needs-human` label anyone else removed is added back.",
+                "the pull request recorded for the item in `factory-heads` (never one a label names)",
+                "that merge commit must be the item's latest line in `factory-merges`",
+                "appends the issue and its latest merge to `factory-rejected`"):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, states)
+        for sentence in (
+                "The engine and step accounts are two different accounts",
+                "nor in its `factory-rejected` record (the labels are not read)",
+                "so nothing a step leaves there, a directory it made unwritable included, survives for a later step",
+                "for any tick whose environment holds `FACTORY_MERGE_TOKEN`"):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, runtime)
+        self.assertIn("and any tick whose environment holds `FACTORY_MERGE_TOKEN`, also needs `FACTORY_STEP_RUNNER`", skill)
+        self.assertIn("Only their label events count", flat(read(SHARED_POLICY)))
 
     def test_triage_never_proves(self):
         triage = flat(read(STATES)).split("## Triage", 1)[1].split("## Retries", 1)[0]

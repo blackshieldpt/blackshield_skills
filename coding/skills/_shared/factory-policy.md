@@ -34,7 +34,7 @@ Each line is `- <key>: <value>`, and only a line feed or a carriage return ends 
 - `class <name>: <conditions> -> <level>`: conditions are comma-separated, from `item issue`, `item plan`, `item prove`, `max-lines <n>`, `tested`, `unprotected`, `docs`; `item` is required. The level is `pr`, `merge` or `merge+staging`. Classes are tried in file order and the first whose conditions all hold wins.
 - `default: pr`: optional. A change that matches no class is always `pr`.
 - `caps: step-runs <1-5>`: how many times one step may run on an item without the item moving on before the factory asks a person. Default 2.
-- `maintainers`: one or more distinct `@logins` (letters, digits, `-`, `_` and `.`). Required when `enabled: yes`. Escalations are assigned to them and mention them.
+- `maintainers`: one or more distinct `@logins` (letters, digits, `-`, `_` and `.`). Required when `enabled: yes`. Escalations are assigned to them and mention them. Only their label events count: the factory admits an issue only when a maintainer added its kind label, and an escalation clears only when a maintainer removes `factory:needs-human`. The factory's engine and step accounts must not be listed (a tick stops when they are).
 - `budget: items-per-day <1-100>, usd-per-step <amount>`: how many new items may start per UTC day, and the dollar ceiling passed to each step's run, above 0 and at most 500 with up to two decimals. Defaults 5 and 20.
 
 ## Conditions

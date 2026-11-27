@@ -8,9 +8,11 @@ contact with the host.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import importlib.util
 import io
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -57,7 +59,26 @@ def block(skill, mode, verdict, artifacts="-", escalate="none", vetting="vetted"
     return "Report.\n\n```result\n" + "\n".join(lines) + "\n```\n"
 
 
-def pr(head="fix/7-x", sha=SHA, state="open", merged=False, base="main", closing=(7,), author="factory-bot", **extra):
+def iso(at):
+    return datetime.datetime.fromtimestamp(at, tz=datetime.timezone.utc).isoformat()
+
+
+def unlabelled(actor, at, label="factory:needs-human", label_id=None):
+    return {"event": "unlabeled", "label": label, "label_id": label_id or "id-" + label.replace(":", "-"),
+            "actor": actor, "created_at": iso(at)}
+
+
+def added(actor, label, at, label_id=None):
+    return {"event": "labeled", "label": label, "label_id": label_id or "id-" + label.replace(":", "-"),
+            "actor": actor, "created_at": iso(at)}
+
+
+def escalated(at):
+    """The engine's own addition of factory:needs-human when the item escalated."""
+    return added("factory-bot", "factory:needs-human", at)
+
+
+def pr(head="fix/7-x", sha=SHA, state="open", merged=False, base="main", closing=(7,), author="factory-step", **extra):
     return dict(head=head, head_sha=sha, state=state, merged=merged, base=base, closing_issues=list(closing),
                 author=author, **extra)
 
@@ -67,7 +88,7 @@ class FakeEnv(factory.Env):
                  raw=":100644 100644 1111111 2222222 M\0src/a.go\0", workspace="true", dirty="", fork=False,
                  policy=None, checks="success", review=None, merge_error=None, leak=(), step_runner=("step-runner",),
                  probe_uid=2000, identity=("Factory", "factory@example.invalid"), remote="https://github.com/acme/w.git",
-                 tracked=()):
+                 tracked=(), seed=True):
         self.issues = {i["number"]: dict(i, labels=list(i["labels"])) for i in issues}
         self.policy_text = policy if policy is not None else POLICY.format(mode=mode, per_day=per_day)
         self.replies = list(replies or [])
@@ -84,7 +105,6 @@ class FakeEnv(factory.Env):
         self.git_dir = os.path.join(self.root, ".git")
         self.work = os.path.join(self.tmp.name, ".repo-factory-step")
         self.links, self.excluded, self.removed = [], [], []
-        self.started, self.lagging = [], False
         self.parents = 2
         self.merged_head = None
         self.calls, self.prompts, self.merges = [], [], []
@@ -92,20 +112,73 @@ class FakeEnv(factory.Env):
         self.on_drive = None
         self.on_merge = None
         self.fail_assign = False
+        self.edit_error = None
         self.step_runner, self.probe_uid = list(step_runner), probe_uid
         self.config = {"factory.workspace": workspace, "user.name": identity[0], "user.email": identity[1]}
         self.places, self.fetched, self.merge_log, self.deployed_sha = [], [], [], None
         self.repo_labels, self.deleted_labels = [], []
         self.remote, self.tracked, self.not_on_main, self.busy = remote, set(tracked), set(), False
         self.head_log = {}
-        for i in issues:
+        for i in issues if seed else ():
             prs_ = [l[len("factory:pr:"):] for l in i["labels"] if l.startswith("factory:pr:")]
             shas = [l[len("factory:h:"):] for l in i["labels"] if l.startswith("factory:h:")]
-            if prs_ and shas:
-                self.head_log[i["number"]] = (prs_[0], shas[0])
+            if prs_:
+                self.head_log[i["number"]] = (prs_[0], shas[0] if shas else "-")
         self.deploy_log, self.clock = None, 1_000_000.0
         self.intents = set()
-        self.accepted_log = set()
+        self.accepted_log, self.rejected_log = set(), []
+        self.events, self.exchange_removals, self.view_errors, self.comment_errors = {}, [], {}, {}
+        self.item_lines = []
+        self.label_ids = {}  # a label's forge id; a test changes one to stand for a renamed or recreated label
+        known = {l for i in issues for l in i["labels"]} | factory.KIND_LABELS | {"factory:needs-human"}
+        self.label_lines = [factory.label_line(l, self.label_id(l), self.clock - 7200)
+                            for l in sorted(known) if factory.PINNED.fullmatch(l)]
+        for i in issues if seed else ():  # an issue labelled with a state or a flag stands for a recorded item
+            self.seed(i["number"], i["labels"])
+
+    def seed(self, number, labels):
+        kinds = [k for k in factory.KINDS if f"factory:{k}" in labels]
+        states = [l[len("factory:state:"):] for l in labels if l.startswith("factory:state:")]
+        marks = set(labels) & (factory.FLAG_LABELS | {"factory:needs-human"})
+        if len(kinds) != 1 or not (states or marks) or len(states) > 1 or (states and states[0] not in factory.STATES[kinds[0]]):
+            return
+        runs = [int(l.rsplit(":", 1)[1]) for l in labels if re.fullmatch(r"factory:runs:[0-9]+", l)]
+        plans = [l[len("factory:plan:"):] for l in labels if re.fullmatch(r"factory:plan:[0-9]{3}", l)]
+        self.set_item(number, kinds[0], states[0] if states else factory.INITIAL[kinds[0]], runs=max(runs, default=0),
+                      plan=plans[0] if len(plans) == 1 else None, flags={l[len("factory:"):] for l in marks} - {"needs-human"},
+                      escalated=int(self.clock) - 3600 if "factory:needs-human" in marks else None)
+
+    def set_item(self, number, kind, state, runs=0, day="2026-11-25", plan=None, flags=(), escalated=None):
+        self.item_lines.append(factory.item_line(number, {"kind": kind, "state": state, "runs": runs, "day": day,
+                                                          "plan": plan, "flags": set(flags), "escalated": escalated}))
+
+    def label_id(self, name):
+        return self.label_ids.setdefault(name, "id-" + name.replace(":", "-"))
+
+    def record_label(self, git_dir, line):
+        self.label_lines.append(line)
+
+    def label_pins(self, git_dir):
+        return factory.parse_labels(self.label_lines)
+
+    def item(self, number):
+        return factory.parse_items(self.item_lines).get(number)
+
+    def record_item(self, git_dir, line):
+        self.item_lines.append(line)
+
+    def item_records(self, git_dir):
+        return factory.parse_items(self.item_lines)
+
+    def record_rejected(self, git_dir, number, commit):
+        self.rejected_log.append((str(number), commit))
+
+    def rejected(self, git_dir):
+        return {n for n, _ in self.rejected_log}
+
+    def remove_exchange(self, place, runner):
+        self.exchange_removals.append((place, list(runner)))
+        self.remove_tree(place)
 
     def runner(self):
         return list(self.step_runner)
@@ -185,12 +258,6 @@ class FakeEnv(factory.Env):
     def remove_tree(self, path):
         self.removed.append(path)
 
-    def record_start(self, git_dir, day, number):
-        self.started.append((git_dir, day, number))
-
-    def starts(self, git_dir, day):
-        return len({n for g, d, n in self.started if (g, d) == (git_dir, day)})
-
     def driver_problem(self):
         return self.problem
 
@@ -248,12 +315,22 @@ class FakeEnv(factory.Env):
             return {"login": "factory-bot"}
         if args[:2] == ("issue", "list"):
             label = args[args.index("--label") + 1]
-            if self.lagging and label.startswith("factory:day:"):
-                return []
             return [dict(i) for i in self.issues.values() if label in i["labels"]] + [dict(i) for i in self.leak]
         if args[:2] == ("issue", "view"):
+            if int(args[2]) in self.view_errors:
+                raise self.view_errors[int(args[2])]
             return dict(self.issues[int(args[2])])
+        if args[:2] == ("issue", "events"):
+            number = int(args[2])
+            if isinstance(self.events.get(number), Exception):
+                raise self.events[number]
+            if number in self.events:
+                return list(self.events[number])
+            return [added("octo", l, self.clock - 5400, self.label_id(l))
+                    for l in self.issues[number]["labels"] if l in factory.KIND_LABELS or l.startswith("factory:plan:")]
         if args[:2] == ("issue", "edit"):
+            if self.edit_error:
+                raise self.edit_error
             issue = self.issues[int(args[2])]
             rest = list(args[3:])
             while rest:
@@ -268,6 +345,8 @@ class FakeEnv(factory.Env):
                     self.assignees.setdefault(int(args[2]), []).append(value)
             return dict(issue)
         if args[:2] == ("issue", "comment"):
+            if int(args[2]) in self.comment_errors:
+                raise self.comment_errors[int(args[2])]
             path = args[args.index("--body-file") + 1]
             self.comments.setdefault(int(args[2]), []).append(Path(path).read_text())
             return {}
@@ -305,7 +384,9 @@ class FakeEnv(factory.Env):
         if args[:2] == ("label", "create"):
             return {}
         if args[:2] == ("label", "list"):
-            return [{"name": name} for name in self.repo_labels]
+            names = self.repo_labels or sorted({l for i in self.issues.values() for l in i["labels"]}
+                                               | {"factory:needs-human"})
+            return [{"name": name, "id": self.label_id(name)} for name in names]
         if args[:2] == ("label", "delete"):
             self.deleted_labels.append(args[2])
             return {"name": args[2], "deleted": True}
@@ -325,7 +406,8 @@ def pr_open(number=7, head=HEAD, *more):
 
 class FactoryTest(unittest.TestCase):
     def setUp(self):
-        patcher = mock.patch.dict(os.environ, {"FACTORY_MERGE_TOKEN": "merge-secret", "FACTORY_STEP_ISOLATED": "1"})
+        patcher = mock.patch.dict(os.environ, {"FACTORY_MERGE_TOKEN": "merge-secret", "FACTORY_STEP_ISOLATED": "1",
+                                               "FACTORY_STEP_LOGIN": "factory-step"})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -458,6 +540,7 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("factory:runs:1", env.labels(7))
         self.assertEqual(self.outcome(env), ("ESCALATED", "cap-reached"))
         self.assertNotIn("factory:runs:1", env.labels(7))
+        self.assertEqual((env.item(7) or {}).get("runs"), 0)
 
     def test_not_run_block_is_retried(self):
         env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving")],
@@ -608,6 +691,13 @@ class FactoryTest(unittest.TestCase):
                       merge_error=factory.Stop("auth", "the forge refused the credentials", 3))
         self.assertEqual(self.outcome(env), ("STOPPED", "auth"))
         self.assertFalse({"factory:claimed", "factory:merging"} & env.labels(7))
+        self.assertEqual((env.item(7) or {}).get("flags"), set())
+        env = FakeEnv([pr_open()], prs={"31": pr()},
+                      merge_error=factory.Stop("auth", "the forge refused the credentials", 3))
+        env.on_merge = lambda: setattr(env, "edit_error", factory.Stop("auth", "the forge refused the credentials", 3))
+        self.assertEqual(self.outcome(env), ("STOPPED", "auth"))
+        self.assertIn("factory:claimed", env.labels(7))
+        self.assertEqual((env.item(7) or {}).get("flags"), set())
 
     def test_live_mode_needs_isolated_steps(self):
         with mock.patch.dict(os.environ, {"FACTORY_STEP_ISOLATED": ""}):
@@ -616,11 +706,15 @@ class FactoryTest(unittest.TestCase):
             self.assertEqual(env.prompts, [])
             self.assertNotIn("factory:claimed", env.labels(7))
             env = FakeEnv([issue(7, "factory:issue")], mode="shadow")
-            self.tick(env)
-            self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 7")
+            self.assertEqual(self.outcome(env), ("STOPPED", "not-run"))
+            self.assertEqual(env.prompts, [])
+            with mock.patch.dict(os.environ, {"FACTORY_MERGE_TOKEN": ""}):
+                env = FakeEnv([issue(7, "factory:issue")], mode="shadow")
+                self.tick(env)
+                self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 7")
 
     def test_pull_request_that_is_not_the_factorys_waits_for_a_person(self):
-        for view in (pr(base="release"), pr(author="someone")):
+        for view in (pr(base="release"), pr(author="someone"), pr(author="factory-bot")):
             with self.subTest(view=view["base"] + view["author"]):
                 env = FakeEnv([pr_open()], prs={"31": view})
                 self.assertEqual(self.outcome(env), ("IDLE", "none"))
@@ -635,6 +729,10 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("will not merge pull request #31", env.comments[7][0])
         self.assertIn("@octo", env.comments[7][0])
         self.assertIn("factory:waiting", env.labels(7))
+        env.prs["31"].update(merged=True, state="merged")
+        self.tick(env)
+        self.assertEqual(((env.item(7) or {}).get("state"), "waiting" in (env.item(7) or {}).get("flags", {"waiting"})),
+                         ("accepting", False))
         env = FakeEnv([pr_open()], prs={"31": pr()}, checks="pending")
         self.tick(env)
         self.assertEqual(env.comments, {})
@@ -646,6 +744,7 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("factory:merging", env.labels(7))
         self.assertNotIn("factory:claimed", env.labels(7))
         env.issues[7]["labels"].remove("factory:needs-human")
+        env.events[7] = [escalated(env.clock), unlabelled("octo", env.clock + 60)]
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertIn("factory:needs-human", env.labels(7))
         self.assertNotIn("factory:state:accepting", env.labels(7))
@@ -725,9 +824,10 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
         self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
         self.assertEqual(env.accepted_log, {"-"})
-        env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31")],
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31", "factory:merge-refused")],
                       prs={"31": pr(merged=True, state="merged")},
                       replies=[block("qa", "accept", "ACCEPT", "sha:" + SHA + " issue:7") + "QA-VERDICT: accept ACCEPT " + SHA + "\n"])
+        env.issues[7]["labels"].remove("factory:merge-refused")
         env.merge_log = [("b" * 40, 7, "merge+staging"), ("c" * 40, 8, "merge+staging"), ("e" * 40, 7, "merge+staging")]
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
         self.assertEqual(env.accepted_log, {"e" * 40})
@@ -736,6 +836,7 @@ class FactoryTest(unittest.TestCase):
         self.assertNotIn("factory:issue", labels)
         self.assertNotIn(HEAD, labels)
         self.assertEqual(env.closed, [7])
+        self.assertEqual((env.item(7) or {}).get("flags"), set())
 
     def test_closed_pull_request_escalates(self):
         env = FakeEnv([pr_open()], prs={"31": pr(state="closed")})
@@ -963,13 +1064,25 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(env.prompts[1][0], "/coding:execute-plan 036")
         self.assertIn("factory:state:pr-open", env.labels(9))
         self.assertIn(("git", "push", "-q", "origin", "refs/heads/advisor/036-x:refs/heads/advisor/036-x"), env.calls)
+        self.assertEqual(env.head_log.get(9), ("90", "-"))
+        env.issues[9]["labels"].remove("factory:pr:90")
+        env.prs["90"].update(merged=True, state="merged")
+        env.replies = []
+        self.tick(env)
+        self.assertEqual((env.item(9) or {}).get("state"), "reconciling")
 
     def test_without_a_runner_the_step_runs_in_the_worktree(self):
         env = FakeEnv([issue(7, "factory:issue")], mode="shadow", step_runner=(),
-                      replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31")], prs={"31": pr()})
-        self.tick(env)
+                      replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31")],
+                      prs={"31": pr(author="factory-bot")})
+        with mock.patch.dict(os.environ, {"FACTORY_MERGE_TOKEN": ""}):
+            self.tick(env)
         self.assertEqual(env.prompts, [("/coding:resolve-issue 7", 7.5, env.work)])
         self.assertEqual(env.places, [])
+        self.assertEqual(env.item(7)["state"], "pr-open")
+        env = FakeEnv([issue(7, "factory:issue")], mode="shadow", step_runner=())
+        self.assertEqual(self.outcome(env), ("STOPPED", "not-run"))
+        self.assertEqual(env.prompts, [])
 
     def test_isolated_plan_steps_copy_plans_in_and_back(self):
         env = FakeEnv([issue(9, "factory:plan", "factory:plan:036", "factory:state:reviewing")],
@@ -1000,6 +1113,7 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("factory:state:pr-open", env.labels(9))
 
     def test_ignored_plans_are_linked_into_plan_steps_only(self):
+        self.enterContext(mock.patch.dict(os.environ, {"FACTORY_MERGE_TOKEN": ""}))
         env = FakeEnv([issue(9, "factory:plan", "factory:plan:036", "factory:state:reviewing")], mode="shadow", step_runner=())
         Path(env.root, "plans").mkdir()
         self.tick(env)
@@ -1077,29 +1191,324 @@ class FactoryTest(unittest.TestCase):
         self.tick(env)
         self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 3")
 
+    # -- records, admission and accounts (plan 044) ------------------------
+    def test_admission_needs_a_maintainers_label(self):
+        reply = block("resolve-issue", "fix", "STOPPED", escalate="not-run")
+        def add(actor, label="factory:issue", at=994_600, label_id=None):
+            return added(actor, label, at, label_id)
+        cases = {  # events, labels, the label that stays (None: the label is removed)
+            "another account": ([add("mallory")], (), None),
+            "removed by a maintainer, re-added by the steps": ([add("octo"), unlabelled("octo", 994_700, "factory:issue"),
+                                                               add("factory-step", at=994_800)], (), None),
+            "added by a maintainer, then by the steps": ([add("octo"), add("factory-step", at=994_800)], (), None),
+            "a plan label someone else added": ([add("octo", "factory:plan"), add("mallory", "factory:plan:036")],
+                                                ("factory:plan", "factory:plan:036"), None),
+            "added before the workspace pinned the label": ([add("octo", at=990_000)], (), None),
+            "latest event a removal": ([add("octo"), unlabelled("octo", 994_700, "factory:issue")], (), "factory:issue"),
+            "another label's addition, renamed into its name": ([add("octo", label_id="id-bug")], (), "factory:issue"),
+            "no event": ([], (), "factory:issue"),
+        }
+        for name, (events, labels, kept) in cases.items():
+            with self.subTest(case=name):
+                env = FakeEnv([issue(4, *(labels or ("factory:issue",)))], replies=[reply])
+                env.events[4] = events
+                out = self.tick(env)
+                self.assertEqual(self.last_block(out)["verdict"], "IDLE", out)
+                self.assertEqual((env.prompts, env.item(4)), ([], None))
+                self.assertIn("issue 4: not admitted", out)
+                if kept:
+                    self.assertIn(kept, env.labels(4))
+                else:
+                    self.assertFalse(env.labels(4) & {"factory:issue", "factory:plan:036"})
+        env = FakeEnv([issue(4, "factory:issue")], replies=[reply])
+        env.events[4] = [add("Octo")]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual((env.item(4) or {}).get("state"), "resolving")
+        env = FakeEnv([issue(4, "factory:plan:036")], replies=[reply])  # recorded in its first state, kind label gone
+        env.set_item(4, "plan", "todo", plan="036")
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertEqual(((env.item(4) or {}).get("escalated"), env.comments), (None, {}))
+        self.assertFalse(any(c[:3] == ("forge", "issue", "events") for c in env.calls))
+
+    def test_labels_on_an_unrecorded_issue_are_not_its_state(self):
+        labels = ("factory:issue", "factory:state:accepting", "factory:pr:30", "factory:h:" + "c" * 40,
+                  "factory:runs:1", "factory:merged-by-factory", "factory:merging")
+        env = FakeEnv([issue(4, *labels)], seed=False, prs={"30": pr(merged=True, state="merged")},
+                      replies=[block("resolve-issue", "fix", "STOPPED", escalate="not-run")])
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 4")
+        entry = env.item(4) or {}
+        self.assertEqual((entry.get("state"), entry.get("runs"), entry.get("flags"), entry.get("day")),
+                         ("resolving", 1, set(), "2026-11-26"))
+        self.assertNotIn("factory:state:accepting", env.labels(4))
+
+    def test_the_record_is_the_items_state(self):
+        bad = block("review", "issue", "APPROVE", "issue:7")
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:runs:1")], replies=[bad])
+        env.issues[7]["labels"].remove("factory:runs:1")
+        self.assertEqual(self.outcome(env), ("ESCALATED", "cap-reached"))
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31")],
+                      prs={"31": pr(merged=True, state="merged")}, replies=[bad])
+        env.issues[7]["labels"] = ["factory:issue", "factory:state:resolving"]
+        self.tick(env)
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:qa accept issue 7")
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:claimed")])
+        env.issues[7]["labels"].remove("factory:claimed")
+        self.assertEqual(self.outcome(env), ("ESCALATED", "not-run"))
+        self.assertEqual(env.prompts, [])
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving")], replies=[bad])
+        env.issues[7]["labels"].remove("factory:issue")
+        self.tick(env)
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 7")
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human")])
+        env.issues[7]["labels"].remove("factory:issue")
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertFalse(any(c[:3] == ("forge", "issue", "view") for c in env.calls))
+
+    def test_only_a_maintainer_clears_an_escalation(self):
+        at = escalated(996_400)  # the seeded escalation, and the engine's addition of the label then
+        for name, events, runs in (("another account", [at, unlabelled("mallory", 1_000_060)], False),
+                                   ("the steps' account", [at, unlabelled("factory-step", 1_000_060)], False),
+                                   ("before the escalation", [escalated(990_000), unlabelled("octo", 992_800)], False),
+                                   ("before the label's latest addition", [at, unlabelled("octo", 1_000_060),
+                                                                         escalated(1_000_100)], False),
+                                   ("no addition listed", [unlabelled("octo", 1_000_060)], False),
+                                   ("nobody", [at], False),
+                                   ("a maintainer's addition", [at, dict(unlabelled("octo", 1_000_060), event="labeled")], False),
+                                   ("another label", [at, unlabelled("octo", 1_000_060, "factory:waiting")], False),
+                                   ("another label renamed into its name", [at, unlabelled("octo", 1_000_060, label_id="id-bug")], False),
+                                   ("an undated removal", [at, dict(unlabelled("octo", 1_000_060), created_at="soon")], False),
+                                   ("a maintainer afterwards", [at, unlabelled("mallory", 1_000_060), unlabelled("octo", 1_000_060)], True)):
+            with self.subTest(case=name):
+                env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human")],
+                              replies=[block("resolve-issue", "fix", "STOPPED", escalate="not-run")])
+                env.issues[7]["labels"].remove("factory:needs-human")
+                env.events[7] = events
+                self.tick(env)
+                self.assertEqual(bool(env.prompts), runs)
+                self.assertEqual((env.item(7) or {}).get("escalated") is None, runs)
+                self.assertEqual("factory:needs-human" in env.labels(7), not runs)
+        # factory:needs-human pinned again after a rename: a maintainer's removal of the label renamed into its
+        # name, dated after the escalation but before that pin, does not count
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving")],
+                      replies=[block("resolve-issue", "fix", "STOPPED", escalate="not-run")])
+        env.set_item(7, "issue", "resolving", escalated=996_400)
+        env.label_ids["factory:needs-human"] = "id-bug"
+        env.label_lines.append(factory.label_line("factory:needs-human", "id-bug", 999_000))
+        env.events[7] = [added("octo", "bug", 990_000, "id-bug"), unlabelled("octo", 998_000, "bug", "id-bug")]
+        self.tick(env)
+        self.assertEqual((env.prompts, (env.item(7) or {}).get("escalated")), ([], 996_400))
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human")])
+        env.events[7] = [at, unlabelled("octo", 1_000_060)]
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertFalse(any(c[:3] == ("forge", "issue", "events") for c in env.calls))
+
+    def test_an_unreadable_timeline_holds_only_that_issue(self):
+        reply = block("resolve-issue", "fix", "STOPPED", escalate="not-run")
+        env = FakeEnv([issue(4, "factory:issue"), issue(5, "factory:issue")], replies=[reply])
+        env.events[4] = factory.Stop("stop-condition", "forge.py issue events exited 1", 1)
+        out = self.tick(env)
+        self.assertEqual(self.last_block(out)["verdict"], "STEPPED", out)
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 5")
+        self.assertIn("issue 4: its label events could not be read", out)
+        self.assertEqual((env.item(4), "factory:issue" in env.labels(4)), (None, True))
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human"), issue(5, "factory:issue")],
+                      replies=[reply])
+        env.issues[7]["labels"].remove("factory:needs-human")
+        env.events[7] = factory.Stop("stop-condition", "forge.py issue events exited 1", 1)
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 5")
+        self.assertIsNotNone((env.item(7) or {}).get("escalated"))
+        env = FakeEnv([issue(4, "factory:issue")])
+        env.events[4] = factory.Stop("auth", "the forge refused the credentials", 3)
+        self.assertEqual(self.outcome(env), ("STOPPED", "auth"))
+        env = FakeEnv([issue(4, "factory:issue", "factory:plan:036"), issue(5, "factory:issue")], replies=[reply])
+        env.events[4] = factory.Stop("stop-condition", "forge.py issue events exited 6", 6)
+        out = self.tick(env)
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 5")
+        self.assertIn("issue 4: not admitted: it has more label events than the factory reads", out)
+        self.assertEqual((env.item(4), env.labels(4) & {"factory:issue", "factory:plan:036"}), (None, set()))
+        env = FakeEnv([issue(5, "factory:issue")], replies=[reply])
+        env.set_item(7, "issue", "resolving")  # recorded, its kind label gone, so the engine views it
+        env.view_errors[7] = factory.Stop("stop-condition", "forge.py issue view exited 1", 1)
+        out = self.tick(env)
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 5")
+        self.assertIn("issue 7: it could not be read; it waits", out)
+        env = FakeEnv([issue(5, "factory:issue")])
+        env.set_item(7, "issue", "resolving")
+        env.view_errors[7] = factory.Stop("auth", "the forge refused the credentials", 3)
+        self.assertEqual(self.outcome(env), ("STOPPED", "auth"))
+        for flags in (("claimed",), ("claimed", "merging")):
+            with self.subTest(flags=flags):  # in the middle of a step: escalated by number, never resumed
+                env = FakeEnv([issue(5, "factory:issue"), issue(7)], replies=[reply],
+                              prs={"31": pr(merged=True, state="merged", sha="b" * 40)})
+                env.set_item(7, "issue", "pr-open", flags=set(flags))
+                env.head_log[7] = ("31", HEAD[len("factory:h:"):])
+                env.intents = {(7, "31", HEAD[len("factory:h:"):])}
+                env.view_errors[7] = factory.Stop("stop-condition", "forge.py issue view exited 1", 1)
+                out = self.tick(env)
+                self.assertEqual(self.last_block(out)["verdict"], "STEPPED", out)
+                self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 5")
+                entry = env.item(7) or {}
+                self.assertEqual((entry.get("escalated"), entry.get("flags")), (int(env.clock), set(flags) - {"claimed"}))
+                self.assertEqual(len(env.comments.get(7, [])), 1)
+                self.assertIn("could not show this issue", env.comments[7][0])
+                self.assertFalse([c for c in env.calls if c[1:3] in (("pr", "merge"), ("pr", "view"))])
+                self.assertEqual(env.intents, {(7, "31", HEAD[len("factory:h:"):])})
+        env = FakeEnv([issue(5, "factory:issue"), issue(7)], replies=[reply])
+        env.set_item(7, "issue", "pr-open", flags={"claimed", "merging"})
+        env.view_errors[7] = factory.Stop("stop-condition", "forge.py issue view exited 1", 1)
+        env.comment_errors[7] = factory.Stop("stop-condition", "forge.py issue comment exited 1", 1)
+        out = self.tick(env)
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 5")
+        self.assertEqual((env.item(7) or {}).get("escalated"), int(env.clock))
+        self.assertIn("recorded as escalated, the forge refused the comment", out)
+        env = FakeEnv([issue(5, "factory:issue"), issue(7)], replies=[reply])
+        env.set_item(7, "issue", "pr-open", flags={"claimed"})
+        env.view_errors[7] = factory.Stop("stop-condition", "forge.py issue view exited 1", 1)
+        env.comment_errors[7] = factory.Stop("auth", "the forge refused the credentials", 3)
+        self.assertEqual(self.outcome(env), ("STOPPED", "auth"))
+
+    def test_factory_labels_are_pinned_to_their_forge_ids(self):
+        reply = block("resolve-issue", "fix", "STOPPED", escalate="not-run")
+        env = FakeEnv([issue(4, "factory:issue")], replies=[reply])
+        env.label_lines = []  # a workspace that has not listed the labels yet
+        out = self.tick(env)
+        self.assertEqual(env.label_pins(None).get("factory:issue"), ("id-factory-issue", int(env.clock)))
+        self.assertEqual(env.label_pins(None).get("factory:needs-human"), ("id-factory-needs-human", int(env.clock)))
+        self.assertIn("factory:issue was added before the workspace first saw the label", out)
+        self.assertEqual((env.prompts, "factory:issue" in env.labels(4)), ([], False))
+        env.issues[4]["labels"].append("factory:issue")
+        env.events[4] = [added("octo", "factory:issue", env.clock + 60)]
+        env.clock += 300
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        env = FakeEnv([issue(4, "factory:issue")], replies=[reply])
+        env.label_ids["factory:issue"] = "id-new"  # recreated, or another label renamed into its name
+        env.events[4] = [added("octo", "factory:issue", env.clock - 5400, "id-new")]
+        out = self.tick(env)
+        self.assertIn("the factory label factory:issue was renamed, recreated or deleted; its earlier events no longer count", out)
+        self.assertEqual(env.label_pins(None).get("factory:issue"), ("id-new", int(env.clock)))
+        self.assertEqual(env.prompts, [])
+        self.assertIn("factory:issue was added before the workspace first saw the label", out)
+        env = FakeEnv([issue(4, "factory:issue")], replies=[reply])
+        env.label_ids["factory:issue"] = ""
+        env.label_lines = [l for l in env.label_lines if not l.startswith("factory:issue ")]
+        self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
+        self.assertEqual(env.prompts, [])
+        env = FakeEnv([issue(4, "factory:issue")], replies=[reply])
+        env.repo_labels = ["zz", "factory:plan", "factory:prove", "factory:needs-human"]  # factory:issue renamed to zz
+        env.label_ids["zz"] = "id-factory-issue"
+        out = self.tick(env)
+        self.assertIn("the factory label factory:issue was renamed, recreated or deleted", out)
+        self.assertEqual(env.label_pins(None).get("factory:issue", ("x",))[0], "-")
+        self.assertEqual(env.prompts, [])
+        env = FakeEnv([], replies=[reply])
+        env.repo_labels = ["factory:issue", "factory:prove", "factory:needs-human"]  # factory:plan deleted
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertEqual(env.label_pins(None)["factory:plan"][0], "-")
+        env.repo_labels.append("factory:plan")
+        env.label_ids["factory:plan"] = "id-new"
+        out = self.tick(env)
+        self.assertEqual(self.last_block(out)["verdict"], "IDLE", out)
+        self.assertNotIn("renamed, recreated or deleted", out)
+        self.assertEqual(env.label_pins(None)["factory:plan"], ("id-new", int(env.clock)))
+        env = FakeEnv([issue(4, "factory:issue")], replies=[reply])
+        env.repo_labels = [f"l{i}" for i in range(factory.LIST_LIMIT)]
+        before = list(env.label_lines)
+        out = self.tick(env)
+        self.assertEqual(self.last_block(out)["verdict"], "STEPPED", out)
+        self.assertIn("the factory's label pins were not checked", out)
+        self.assertEqual(env.label_lines, before)
+        try:
+            pins = factory.parse_labels(["factory:issue id-1 5", "factory:issue id-2 6", "factory:issue id-3", "bug id-4 7",
+                                         "factory:plan:36 id-5 8", "factory:prove id 6 9", "factory:prove id-6 x",
+                                         "factory:plan - 10", "factory:needs-human LA_k+w/D= 12",
+                                         "factory:needs-human id:7 13"])
+        except (ValueError, IndexError) as exc:
+            self.fail(f"a malformed line broke the parser: {exc!r}")
+        self.assertEqual(pins, {"factory:issue": ("id-2", 6), "factory:plan": ("-", 10), "factory:needs-human": ("LA_k+w/D=", 12)})
+
+    def test_a_released_item_in_its_first_state_is_admitted_again(self):
+        env = FakeEnv([issue(4, "factory:issue", "factory:plan")],
+                      replies=[block("resolve-issue", "fix", "STOPPED", escalate="not-run")])
+        self.assertEqual(self.outcome(env), ("ESCALATED", "stop-condition"))
+        env.issues[4]["labels"] = [l for l in env.issues[4]["labels"] if l not in ("factory:plan", "factory:needs-human")]
+        env.events[4] = [added("octo", "factory:issue", env.clock - 5400), escalated(env.clock),
+                         unlabelled("octo", env.clock + 60)]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 4")
+
+    def test_steps_have_their_own_forge_account(self):
+        for login in ("", "Factory-Bot"):
+            with self.subTest(login=login), mock.patch.dict(os.environ, {"FACTORY_STEP_LOGIN": login}):
+                env = FakeEnv([issue(7, "factory:issue")])
+                self.assertEqual(self.outcome(env), ("STOPPED", "not-run"))
+                self.assertEqual(env.prompts, [])
+        for maintainers in ("@octo @factory-step", "@factory-bot"):
+            with self.subTest(maintainers=maintainers):
+                env = FakeEnv([issue(7, "factory:issue")], policy=POLICY.format(mode="live", per_day=5).replace(
+                    "- maintainers: @octo\n", f"- maintainers: {maintainers}\n"))
+                self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
+                self.assertEqual(env.prompts, [])
+        env = FakeEnv([issue(7, "factory:issue")], prs={"31": pr(author="factory-bot")},
+                      replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31")])
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertNotIn("factory:pr:31", env.labels(7))
+
+    def test_docs_only_acceptance_takes_the_recorded_pull_request_and_merge(self):
+        env = self.docs_env()
+        env.head_log[7] = ("31", SHA)
+        env.issues[7]["labels"] = [l if l != "factory:pr:31" else "factory:pr:30" for l in env.issues[7]["labels"]]
+        env.prs["30"] = pr(merged=True, state="merged", merge_commit="9" * 40)
+        env.merge_log = [(MERGE, 7, "merge")]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], f"/coding:qa main {SHA} --at {MERGE}")
+        self.assertEqual(env.accepted_log, {MERGE})
+        env = self.docs_env()
+        env.merge_log = [("b" * 40, 7, "merge")]
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertEqual(env.accepted_log, set())
+        self.assertIn("another merge than the one the workspace recorded", env.comments[7][0])
+        env = self.docs_env("RED", labels=("factory:merged-by-factory",), commits=["c"])
+        env.merge_log = [(MERGE, 7, "merge")]
+        self.outcome(env)
+        self.assertEqual(env.rejected_log, [("7", MERGE)])
+        env.issues[7]["labels"] = [l for l in env.issues[7]["labels"] if l not in ("factory:needs-human", "factory:pr:31")]
+        env.issues[7]["labels"].append("factory:pr:30")
+        env.events[7] = [escalated(env.clock), unlabelled("factory-step", env.clock + 60)]
+        env.replies = [block("qa", "main", "GREEN", "sha:" + MERGE, vetting="n/a") + f"QA-VERDICT: main GREEN {MERGE}\n"]
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertEqual((len(env.prompts), env.accepted_log), (1, set()))
+        self.assertIn("factory:needs-human", env.labels(7))
+
     # -- budget, labels and lists ------------------------------------------
     def test_day_budget(self):
-        env = FakeEnv([issue(1, "factory:day:2026-11-26", "factory:state:done"), issue(2, "factory:issue")], per_day=1)
+        env = FakeEnv([issue(2, "factory:issue")], per_day=1)
+        env.set_item(1, "issue", "done", day="2026-11-26")
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertEqual(env.prompts, [])
+        env = FakeEnv([issue(1, "factory:day:2026-11-26", "factory:state:done"), issue(2, "factory:issue")], per_day=1,
+                      replies=[block("resolve-issue", "fix", "STOPPED", escalate="not-run")])
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 2")
 
     def test_day_budget_counts_the_workspaces_own_starts(self):
         env = FakeEnv([issue(1, "factory:issue"), issue(2, "factory:issue")], per_day=1,
                       replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:1 pr:31", vetting="unvetted")])
-        env.lagging = True
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
-        self.assertEqual(env.started, [(env.git_dir, "2026-11-26", 1)])
+        self.assertEqual((env.item(1) or {}).get("day"), "2026-11-26")
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertEqual(len(env.prompts), 1)
 
     def test_conflicting_labels_escalate_without_echoing_them(self):
-        for labels in (("factory:issue", "factory:plan"), ("factory:issue", "factory:runs:1", "factory:runs:2"),
-                       ("factory:issue", "factory:state:evil`text")):
+        for labels, step in ((("factory:issue", "factory:plan"), "queued"), (("factory:plan", "factory:state:evil`text"), "todo")):
             with self.subTest(labels=labels):
                 env = FakeEnv([issue(4, *labels)])
                 self.assertEqual(self.outcome(env), ("ESCALATED", "stop-condition"))
                 self.assertNotIn("evil", env.comments[4][0])
-        self.assertIn("at step `-`", env.comments[4][0])
+                self.assertIn(f"at step `{step}`", env.comments[4][0])
+                self.assertIsNotNone((env.item(4) or {}).get("escalated"))
+                self.assertEqual(env.prompts, [])
 
     def test_items_are_filtered_by_label_client_side(self):
         env = FakeEnv([], leak=[issue(6, "bug")])
@@ -1125,6 +1534,11 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertEqual(env.prompts, [])
 
+    def test_status_shows_the_labels(self):
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:claimed", "factory:needs-human")])
+        self.addCleanup(env.tmp.cleanup)
+        self.assertIn("- issue 7: issue, resolving, claimed, needs-human\n", factory.cmd_status(env))
+
     def test_output_blocks_parse_and_match_row(self):
         contract = (factory.SHARED / "result-contract.md").read_text()
         self.assertEqual(factory.rb.vetting_na_modes(factory.rb.skills_table(contract)["factory"][7]), {"*"})
@@ -1141,7 +1555,7 @@ class RuntimeTest(unittest.TestCase):
 
     def setUp(self):
         patcher = mock.patch.dict(os.environ, {"FACTORY_MERGE_TOKEN": "merge-secret", "FACTORY_STEP_ISOLATED": "1",
-                                               "FACTORY_DEPLOY_RUNNER": "deploy-runner"})
+                                               "FACTORY_DEPLOY_RUNNER": "deploy-runner", "FACTORY_STEP_LOGIN": "factory-step"})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1177,9 +1591,14 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
         self.assertIn(("probe",), env.calls)
         env = FakeEnv([issue(7, "factory:issue")], mode="shadow", probe_uid=1000)
-        self.outcome(env)
+        self.assertEqual(self.outcome(env), ("STOPPED", "not-run"))
+        self.assertIn(("probe",), env.calls)
+        self.assertEqual(env.prompts, [])
+        with mock.patch.dict(os.environ, {"FACTORY_MERGE_TOKEN": ""}):
+            env = FakeEnv([issue(7, "factory:issue")], mode="shadow", probe_uid=1000)
+            self.outcome(env)
         self.assertNotIn(("probe",), env.calls)
-        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 7")
+        self.assertEqual(env.prompts[0][0] if env.prompts else None, "/coding:resolve-issue 7")
 
     def test_busy_runner_unit_stops_the_tick_in_shadow_mode(self):
         env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving")], mode="shadow")
@@ -1190,6 +1609,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertNotIn("factory:claimed", labels)
         self.assertFalse(any(l.startswith("factory:runs:") for l in labels), labels)
         self.assertIn(env.places[0][0], env.removed)
+        self.assertEqual(env.exchange_removals, [(env.places[0][0], ["step-runner"])])
 
     def test_no_step_prompt_deploys(self):
         for (kind, state) in [(k, s) for k, states in factory.STATES.items() for s in states]:
@@ -1240,7 +1660,12 @@ class RuntimeTest(unittest.TestCase):
         env.head_log[7] = ("31", "b" * 40)
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertEqual(env.merges, [])
-        self.assertIn("factory:needs-human", env.labels(7))
+        self.assertNotIn("factory:needs-human", env.labels(7))
+        env = FakeEnv([pr_open()], prs={"31": pr(), "30": pr()})
+        env.issues[7]["labels"] = [l for l in env.issues[7]["labels"] if not l.startswith(("factory:pr:", "factory:h:"))]
+        env.issues[7]["labels"] += ["factory:pr:30", "factory:h:" + "c" * 40]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual([m[0][2] for m in env.merges], ["31"])
         env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving")],
                       replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31")], prs={"31": pr()})
         self.outcome(env)
@@ -1263,6 +1688,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(env.prompts[0][0], "/coding:qa main")
         self.assertEqual(env.places[0][1], [])
         self.assertIn(("probe", "step-runner"), env.calls)
+        self.assertEqual(env.exchange_removals, [(env.places[0][0], ["step-runner"])])
         env = FakeEnv([], replies=[block("improve", "audit", "PLANS-WRITTEN", "plan:040", vetting="vetted")])
         Path(env.root, "plans").mkdir()
 
@@ -1325,6 +1751,7 @@ class RuntimeTest(unittest.TestCase):
         self.assertIn(("git", "fetch", "-q", "origin", "+refs/tags/*:refs/tags/*"), env.calls)
         self.assertIn(("probe", "deploy-runner"), env.calls)
         self.assertIsNone(env.deploy_log)
+        self.assertEqual(env.exchange_removals, [(remotes[0][0], ["deploy-runner"])])
         env = self.deploy_env(levels=("merge+staging", "merge", "merge+staging"))
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, out.strip()), (0, f"deploy: held at {SHA[:12]} for 0 h: 1 of 3 commits were not merged by the factory at merge+staging"))
@@ -1354,7 +1781,7 @@ class RuntimeTest(unittest.TestCase):
 
     def test_deploy_waits_for_acceptance_without_holding(self):
         env = self.deploy_env()
-        env.issues[1]["labels"].append("factory:state:accepting")
+        env.set_item(1, "issue", "accepting")
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, env.prompts, env.deploy_log), (0, [], ("waiting", SHA, env.clock)), out)
         self.assertIn("issue 1 is still being accepted", out)
@@ -1365,7 +1792,7 @@ class RuntimeTest(unittest.TestCase):
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, env.prompts), (1, []), out)
         self.assertIn("issue 1 is still being accepted", out)
-        env.issues[1]["labels"].remove("factory:state:accepting")
+        env.set_item(1, "issue", "done")
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, out.strip()), (0, f"deploy: staging runs {SHA[:12]}"))
         env = self.deploy_env()
@@ -1374,22 +1801,26 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual((code, env.prompts, env.deploy_log and env.deploy_log[0]), (0, [], "waiting"), out)
         self.assertIn("issue 1 is still being accepted", out)
         env = self.deploy_env()
-        env.issues[1]["labels"].append("factory:accept-failed")
+        env.rejected_log.append(("1", "c" * 40))
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, env.prompts, env.deploy_log and env.deploy_log[0]), (0, [], "held"), out)
         self.assertIn("issue 1 failed its acceptance check", out)
+        env = self.deploy_env()
+        env.issues[1]["labels"] += ["factory:accept-failed", "factory:state:accepting"]
+        code, out = self.run_main(env, "deploy")
+        self.assertEqual((code, out.strip()), (0, f"deploy: staging runs {SHA[:12]}"))
 
     def test_deploy_alert_clock_runs_from_the_first_wait_at_a_head(self):
         env = self.deploy_env()
-        env.issues[1]["labels"].append("factory:state:accepting")
+        env.set_item(1, "issue", "accepting")
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, env.deploy_log), (0, ("waiting", SHA, env.clock)), out)
         start = env.clock
         env.clock += 3600
-        env.issues[1]["labels"].append("factory:accept-failed")
+        env.rejected_log.append(("1", "-"))
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, env.deploy_log), (0, ("held", SHA, start)), out)
-        env.issues[1]["labels"].remove("factory:accept-failed")
+        env.rejected_log.clear()
         env.clock += 3600
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, env.deploy_log), (0, ("held", SHA, start)), out)
@@ -1458,14 +1889,29 @@ class RuntimeTest(unittest.TestCase):
             code, out = self.run_main(env, "deploy-record", str(Path(env.tmp.name, "gate.md")))
             self.assertEqual((code, out.strip(), env.deployed_sha), (1, "deploy: the report names no full SHA; nothing recorded", None))
 
+    def test_release_clears_an_escalation(self):
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human")])
+        code, out = self.run_main(env, "release", "7")
+        self.assertEqual((code, out.strip()), (0, "release: issue 7 runs again on the next tick"))
+        self.assertIsNone((env.item(7) or {"escalated": 0}).get("escalated"))
+        self.assertNotIn("factory:needs-human", env.labels(7))
+        self.assertIn(("lock", env.git_dir), env.calls)
+        code, out = self.run_main(env, "release", "7")
+        self.assertEqual((code, out.strip()), (1, "release: issue 7 is not escalated"))
+        code, out = self.run_main(FakeEnv([]), "release", "8")
+        self.assertEqual((code, out.strip()), (1, "release: issue 8 is not escalated"))
+
     def test_cleanup_deletes_only_stale_labels(self):
         env = FakeEnv([issue(7, "factory:issue", "factory:pr:31", "factory:state:accepting", state="closed"),
                        issue(8, "factory:pr:32", "factory:state:done", state="closed")])
         env.repo_labels = ["factory:day:2026-11-18", "factory:day:2026-11-19", "factory:pr:31", "factory:pr:32",
-                           "factory:issue", "bug"]
+                           "factory:issue", "factory:plan:036", "bug"]
+        env.label_lines.append(factory.label_line("factory:plan:036", "id-factory-plan-036", env.clock - 7200))
         code, out = self.run_main(env, "cleanup")
         self.assertEqual(code, 0)
-        self.assertEqual(env.deleted_labels, ["factory:day:2026-11-18", "factory:pr:32"])
+        self.assertEqual(env.deleted_labels, ["factory:day:2026-11-18", "factory:plan:036", "factory:pr:32"])
+        self.assertEqual(env.label_pins(None)["factory:plan:036"][0], "-")
+        self.assertEqual(env.label_pins(None)["factory:issue"][0], "id-factory-issue")
         self.assertEqual(len([c for c in env.calls if c[:3] == ("forge", "issue", "list")]), len(factory.KINDS))
 
     def test_cleanup_deletes_at_most_its_cap(self):
@@ -1497,13 +1943,70 @@ class HostTest(unittest.TestCase):
             second.lock(git_dir)
             second._lock.close()
 
-    def test_start_history_counts_distinct_items_per_day(self):
+    def test_item_record_keeps_each_items_last_valid_line(self):
         with tempfile.TemporaryDirectory() as git_dir:
             env = factory.Env()
-            self.assertEqual(env.starts(git_dir, "2026-11-26"), 0)
-            for day, number in (("2026-11-25", 1), ("2026-11-26", 2), ("2026-11-26", 3), ("2026-11-26", 2)):
-                env.record_start(git_dir, day, number)
-            self.assertEqual(env.starts(git_dir, "2026-11-26"), 2)
+            self.assertEqual((env.item_records(git_dir), env.rejected(git_dir)), ({}, set()))
+            first = {"kind": "plan", "state": "reviewing", "runs": 1, "day": "2026-11-26", "plan": "036",
+                     "flags": {"waiting", "claimed"}, "escalated": None}
+            env.record_item(git_dir, factory.item_line(9, first))
+            env.record_item(git_dir, factory.item_line(9, dict(first, state="executing", runs=0, flags=set(), escalated=1234)))
+            for bad in ("9 plan nowhere 0 2026-11-26 036 - -", "9 plan done x 2026-11-26 036 - -",
+                        "9 plan done 0 2026-11-26 036 evil -", "9 plan done 0 2026-11-26 036 - -  ", "x",
+                        "9 plan done 0 someday 036 - -", "9 plan done 0 2026-11-26 36 - -", "9 bug done 0 2026-11-26 036 - -",
+                        "9 plan done 0 2026-11-26 036 - soon", "x9 plan done 0 2026-11-26 036 - -"):
+                env.record_item(git_dir, bad)
+            self.assertEqual(Path(git_dir, "factory-items").read_text().splitlines()[0],
+                             "9 plan reviewing 1 2026-11-26 036 claimed,waiting -")
+            try:
+                records = env.item_records(git_dir)
+            except (ValueError, KeyError, IndexError) as exc:
+                self.fail(f"a malformed line broke the parser: {exc!r}")
+            self.assertEqual(records, {9: {"kind": "plan", "state": "executing", "runs": 0, "day": "2026-11-26",
+                                                             "plan": "036", "flags": set(), "escalated": 1234}})
+            env.record_rejected(git_dir, 7, "e" * 40)
+            env.record_rejected(git_dir, 8, "-")
+            self.assertEqual(env.rejected(git_dir), {"7", "8"})
+            self.assertEqual(env.label_pins(git_dir), {})
+            env.record_label(git_dir, factory.label_line("factory:issue", "LA_kwDO1", 1234.5))
+            env.record_label(git_dir, factory.label_line("factory:plan:036", "-", 1300))
+            self.assertEqual(env.label_pins(git_dir), {"factory:issue": ("LA_kwDO1", 1234), "factory:plan:036": ("-", 1300)})
+
+    def test_exchange_is_removed_through_the_runner(self):
+        if os.getuid() == 0:
+            self.skipTest("root removes an unwritable directory itself")
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "args")
+            runner = Path(tmp, "runner")
+            runner.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {log}\n'
+                              '[ "$1" = --remove ] || { echo 4242; exit 0; }\nchmod -R u+w "$2" && rm -rf "$2"\n')
+            runner.chmod(0o755)
+
+            def place():
+                d = tempfile.mkdtemp(dir=tmp, prefix="factory-step-")
+                Path(d, "out", "kept").mkdir(parents=True)
+                Path(d, "out", "kept", "f").write_text("x")
+                Path(d, "out", "kept").chmod(0o500)
+                self.addCleanup(lambda: os.path.isdir(d) and (os.chmod(os.path.join(d, "out", "kept"), 0o700), shutil.rmtree(d)))
+                return d
+            env = factory.Env()
+            d = place()
+            try:
+                env.remove_exchange(d, [str(runner)])
+            except factory.Stop as exc:
+                self.fail(f"the runner did not remove the directory: {exc}")
+            self.assertFalse(os.path.lexists(d))
+            self.assertEqual(log.read_text().split(), ["--remove", d])
+            with mock.patch.dict(os.environ, {"FACTORY_EXCHANGE_DIR": tmp}):
+                self.assertEqual(env.runner_uid([str(runner)]), 4242)
+            removed = log.read_text().split()
+            self.assertEqual((removed[:1], os.path.lexists(removed[-1])), (["--remove"], False))
+            d = place()
+            with self.assertRaises(factory.Stop):
+                env.remove_exchange(d, ["/bin/true"])
+            d = tempfile.mkdtemp(dir=tmp)
+            env.remove_exchange(d, [os.path.join(tmp, "missing-runner")])
+            self.assertFalse(os.path.lexists(d))
 
     def test_git_runs_without_hooks_or_replace_objects(self):
         if shutil.which("git") is None:
