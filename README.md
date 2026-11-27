@@ -161,9 +161,13 @@ flowchart TD
   `main [<since-ref>] [--at <sha>]` runs the suites on the default branch, classifies each failing
   test by three isolated re-runs and up to two whole-suite re-runs (flaky, order-dependent or
   consistent; at most the first 10 failing tests of each suite are checked), and searches the
-  first-parent history for the culprit merge. The rules add `suite`, `e2e`, `smoke` and
+  first-parent history for the culprit merge. The rules add `suite`, `e2e`, `smoke`, `formal` and
   `test-one`, with `needs-app` and `self-hosted` marks; `suite` must cover every unit suite the
-  repo has. Adopting repos need a full clone with tags for the culprit search, a `setup` that works
+  repo has. `formal` runs checks such as the `check.sh` that `coding:verify-formal` generates, right after
+  `setup`, read by exit status: 0 passes; 69, a signal or a timeout is NOT RUN; any other exit
+  is RED (NOT RUN when `setup` changed tracked files), never bisected. Its output can only make
+  the result worse, and an expected violation the verify skill records still passes, tracked by
+  its issue. Adopting repos need a full clone with tags for the culprit search, a `setup` that works
   at historical commits, and git 2.29 or newer. GREEN joins ACCEPT as the success set.
   `gate [deploy]` decides whether one SHA of the default branch is fit to release, resting on a
   `main` run for that exact SHA. Its verdicts are GO, HOLD, DEPLOYED, ROLLBACK-FAILED and STOPPED.
@@ -213,7 +217,7 @@ flowchart TD
   from the code, proves each property can fail on a broken variant, replays every counterexample
   against the real code, and leaves `verification/<area>/` with a `check.sh`, plus a project-local
   `verify-<area>` skill that records the covered files and the sync commit. It prints the `- formal:`
-  line to add to the `## QA` section; `qa` does not run it yet. Each property ends HOLDS (within its
+  line to add to the `## QA` section; `qa main` then runs it as the `formal` suite. Each property ends HOLDS (within its
   bounds), FINDING, UNDECIDED, DOCUMENTED LIMITATION or NOT RUN; NOT RUN is never a pass. The skill
   never edits product code and commits or pushes only when asked. The first TLC run on any host
   needs network and Java 11+ to download the pinned `tla2tools.jar` (checked against its SHA-256 before

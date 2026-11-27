@@ -237,9 +237,13 @@ TLA_MATCH = (
     "other exit from 11 to 14, is a mismatch."
 )
 QA_LINE = (
-    "Add the line - formal: sh verification/<area>/check.sh to the ## QA section of "
-    "CLAUDE.md or AGENTS.md only once qa accepts a formal suite; until then qa does "
-    "not run it, and a GREEN from qa says nothing about this check."
+    "Add the line - formal: sh verification/<area>/check.sh to the ## QA section qa "
+    "reads (the first of CLAUDE.md, AGENTS.md and the qa-rules skill whose ## QA "
+    "section declares a command other than deploy-env, or CLAUDE.md's ## QA section, "
+    "added when it has none, when none does); qa main then runs it as the formal "
+    "suite: exit 0 passes unless its output shows a mismatch or a changed file; 69, a "
+    "signal or a timeout is NOT RUN; any other exit is RED; and a failure is NOT RUN "
+    "instead of RED when qa's setup changed tracked files."
 )
 SELF_CONTAINED = (
     "The verify skill is self-contained: it cites no rule number and no file of this "
