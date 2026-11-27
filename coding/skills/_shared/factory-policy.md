@@ -25,7 +25,7 @@ The factory reads the section only at `<upstream>/<main>` as fetched when its ru
 
 ## Lines
 
-Each line is `- <key>: <value>`, and only a line feed or a carriage return ends a line. A line the parser does not understand is an error that names the line, and the factory does nothing until it is fixed.
+Each line is `- <key>: <value>`, and only a line feed or a carriage return ends a line. A line the parser does not understand is an error that names the line, and the factory does nothing until it is fixed. Put the `## Factory` section before any code fence, `$$` math block, HTML or comment in the file, and not in front matter; the parser refuses it otherwise, so what a reader sees rendered is exactly what it parses. A file that opens with a one-line banner such as `<!-- generated -->` needs the section moved above it.
 
 - `enabled`: `yes` or `no`. Required.
 - `mode`: `shadow` (the default) or `live`. In `shadow` the factory treats every change as `pr` and records the level a `live` policy would have granted.

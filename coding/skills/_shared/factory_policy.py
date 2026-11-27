@@ -41,18 +41,24 @@ class RefError(Exception):
 def section(text: str) -> list[tuple[int, str]] | None:
     # Only CR and LF end a line: splitlines() would also split on U+2028 and other
     # characters that a reader sees inside one line.
+    if text.startswith("\ufeff"):
+        text = text[1:]  # renderers drop a leading byte order mark
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    start = None
-    for i, line in enumerate(lines):
-        if line.rstrip() == "## Factory":
-            if start is not None:
-                raise PolicyError(f"line {i + 1}: a second ## Factory section")
-            start = i
-    if start is None:
+    starts = [i for i, line in enumerate(lines) if line.rstrip() == "## Factory"]
+    if not starts:
         return None
+    start = starts[0]
+    # A renderer may hide or show as code what follows a fence, HTML or a comment, so the
+    # section must come before any of them: then what a reader sees is what is parsed.
+    for i in range(start):
+        if re.match(r"[ \t]*(```|~~~|<|\$\$)", lines[i]) or (i == 0 and lines[0].rstrip() == "---"):
+            raise PolicyError(f"line {i + 1}: the ## Factory section must come before any code fence, "
+                              "HTML or comment in the file")
+    if len(starts) > 1:
+        raise PolicyError(f"line {starts[1] + 1}: a second ## Factory section")
     out = []
     for j in range(start + 1, len(lines)):
-        if lines[j].startswith("#"):
+        if re.match(r"#{1,6}(?:[ \t]|$)", lines[j]):
             break
         out.append((j + 1, lines[j]))
     return out

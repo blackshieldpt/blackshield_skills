@@ -154,6 +154,63 @@ class FactoryPolicyTest(unittest.TestCase):
                 with self.assertRaises(fp.PolicyError):
                     fp.parse(text)
 
+    def test_the_section_comes_before_any_fence_html_or_comment(self):
+        refused = {
+            "fenced": "```\n" + BASE + "```\n",
+            "tilde fence": "~~~md\n" + BASE + "~~~\n",
+            "longer fence": "````\n```\n" + BASE + "````\n",
+            "comment": "<!--\n" + BASE + "-->\n",
+            "comment opened after text": "<!-- hidden\n" + BASE + "-->\n",
+            "fenced, then a real one": "```\n" + BASE + "```\n" + BASE,
+            "nbsp after the closing fence": "```\nx\n```\u00a0\n" + BASE + "# end\n```\n",
+            "form feed after the closing fence": "```\nx\n```\f\n" + BASE + "# end\n```\n",
+            "comment with a heading inside": "<!--\n" + BASE + "# end\n-->\n",
+            "fence inside a list item": "- a\n  ```\nb\n```\n" + BASE + "# end\n```\n",
+            "tilde fence inside a numbered item": "1. a\n   ~~~\nb\n~~~\n" + BASE + "# end\n~~~\n",
+            "list fence reopened at two spaces": "- a\n  ```\n  b\n  ```\n  ```\n" + BASE + "# end\n```\n",
+            "fence inside an HTML block": "<div>\n```\n</div>\n" + BASE + "# end\n```\n",
+            "fence opened inside a comment": "<!--\n```\n-->\n" + BASE + "# end\n```\n",
+            "closed fence": "```\nx\n```\n" + BASE,
+            "backtick in the info string": "``` x ` y\n" + BASE,
+            "indented four spaces": "    ```\n" + BASE,
+            "tab-indented tilde fence": "\t~~~\n" + BASE,
+            "HTML badge": '<img src="badge.svg">\n' + BASE,
+            "byte order mark before a fence": "\ufeff```\n" + BASE + "# end\n```\n",
+            "front matter": "---\n" + BASE + "# end\n---\n",
+            "math block": "$$\n" + BASE + "# end\n$$\n",
+        }
+        for name, text in refused.items():
+            with self.subTest(name=name):
+                with self.assertRaises(fp.PolicyError) as caught:
+                    fp.parse(text)
+                self.assertIn("the ## Factory section must come before any code fence, HTML or comment",
+                              str(caught.exception))
+        with self.assertRaises(fp.PolicyError) as caught:
+            fp.parse("intro\n<!-- banner -->\n" + BASE)
+        self.assertEqual(str(caught.exception), "line 2: the ## Factory section must come before any code "
+                         "fence, HTML or comment in the file")
+        for name, text in {"comment": BASE + "<!--\n# x\n-->\n", "fence": BASE + "```\n# x\n```\n",
+                           "HTML": BASE + "<div>\n", "note": BASE + "#note\n",
+                           "indented heading": BASE + "   ## Next\n"}.items():
+            with self.subTest(inside=name):
+                with self.assertRaises(fp.PolicyError) as caught:
+                    fp.parse(text)
+                self.assertEqual(str(caught.exception), "line 4: not a policy line")
+        for name, text in {"fenced examples and a badge after it":
+                               "intro\n" + BASE + "## Usage\n```\n## x\n```\n~~~\n# y\n~~~\n<img src=\"b.svg\">\n",
+                           "generated banner after it": BASE + "# Notes\n<!-- generated -->\n",
+                           "byte order mark": "\ufeff" + BASE}.items():
+            with self.subTest(parsed=name):
+                try:
+                    policy = fp.parse(text)
+                except fp.PolicyError as error:
+                    self.fail(f"refused: {error}")
+                self.assertTrue(policy["enabled"])
+        self.assertIn("Put the `## Factory` section before any code fence, `$$` math block, HTML or comment in "
+                      "the file, and not in front matter; the parser refuses it otherwise, so what a reader sees "
+                      "rendered is exactly what it parses.",
+                      (SHARED / "factory-policy.md").read_text(encoding="utf-8"))
+
     def test_errors_name_the_line(self):
         with self.assertRaises(fp.PolicyError) as caught:
             fp.parse("intro\n## Factory\n- enabled: maybe\n")
