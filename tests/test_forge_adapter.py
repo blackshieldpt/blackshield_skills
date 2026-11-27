@@ -879,6 +879,8 @@ class ForgeAdapterTest(unittest.TestCase):
     def test_pr_view_gitea_reads_commits(self):
         def http(method, url, body):
             if "/pulls/6/commits" in url:
+                if "page=1" not in url:
+                    return []
                 return [
                     {"sha": "cafe", "commit": {"message": "Fix crash\n\nCloses #12"}},
                     {"sha": "beef", "commit": {"message": "Add test"}},
@@ -1030,18 +1032,19 @@ class ForgeAdapterTest(unittest.TestCase):
             raise AssertionError(f"unexpected {method} {url}")
 
         result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
-        self.assertNotEqual(result.code, 0)
+        self.assertEqual(result.code, 1)
+        self.assertIn("server error", result.err)
 
     def test_pr_view_gitea_commits_fail_when_the_server_ignores_page(self):
         commits = [
             {"sha": f"sha{i}", "commit": {"message": f"msg {i}"}} for i in range(53)
         ]
+        cap = 50
 
         def http(method, url, body):
             if "/pulls/6/commits" in url:
                 query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-                page = int(query.get("page", ["1"])[0])
-                size = min(int(query.get("limit", ["30"])[0]), 50)
+                size = min(int(query.get("limit", ["30"])[0]), cap)
                 return commits[:size]
             if url.endswith("/pulls/6"):
                 return {
@@ -1057,8 +1060,35 @@ class ForgeAdapterTest(unittest.TestCase):
                 }
             raise AssertionError(f"unexpected {method} {url}")
 
-        result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
-        self.assertNotEqual(result.code, 0)
+        for cap in (50, 20):
+            with self.subTest(cap=cap):
+                result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
+                self.assertEqual(result.code, 1)
+                self.assertIn("the server ignores `page`; list incomplete", result.err)
+
+    def test_issue_list_gitea_stops_when_the_server_ignores_page(self):
+        issues = [
+            {
+                "number": n,
+                "title": f"Issue {n}",
+                "body": "",
+                "state": "open",
+                "labels": [],
+                "html_url": f"https://git.company.tld/acme/widgets/issues/{n}",
+                "user": {"login": "dev"},
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for n in range(1, 81)
+        ]
+
+        def http(method, url, body):
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            return issues[: int(query["limit"][0])]
+
+        result = self.invoke(["issue", "list", "--limit", "100"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual([item["number"] for item in self.json(result)], list(range(1, 51)))
+        self.assertEqual(len(result.http), 2)
 
     def test_pr_view_github_splits_cross_repo_closing_issues(self):
         def ref(number, repo=None):

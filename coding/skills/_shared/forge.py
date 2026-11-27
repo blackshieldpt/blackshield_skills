@@ -1032,7 +1032,7 @@ def _paginate(
             break
         if items and batch == items[-len(batch) :]:
             # The server ignores `page` and repeated the last page.
-            if until_empty and len(batch) == page_size:
+            if until_empty and len(batch) == full:
                 raise ForgeError(EXIT_FAILED, f"{path}: the server ignores `page`; list incomplete")
             break
         items.extend(batch)
