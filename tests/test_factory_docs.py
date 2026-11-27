@@ -13,6 +13,7 @@ SKILL = CODING / "factory" / "SKILL.md"
 STATES = CODING / "factory" / "references" / "states.md"
 RUNTIME = CODING / "factory" / "references" / "runtime.md"
 SHARED_POLICY = CODING / "_shared" / "factory-policy.md"
+CONTRACT = CODING / "_shared" / "result-contract.md"
 ENGINE = CODING / "factory" / "scripts" / "factory.py"
 
 _SPEC = importlib.util.spec_from_file_location("factory_engine_docs", ENGINE)
@@ -202,6 +203,14 @@ class FactoryDocsTest(unittest.TestCase):
             with self.subTest(sentence=sentence[:40]):
                 self.assertIn(sentence, runtime)
         self.assertNotIn("record of the merge disagrees with `factory-merges`, a runner", runtime)
+        row = next(l for l in read(CONTRACT).splitlines() if l.startswith("| factory |"))
+        for reason in ("a docs-only acceptance whose `qa main` checked another merge or found the default branch red",
+                       "a proving step's delivery under a step runner",
+                       "`live` mode or a tick holding `FACTORY_MERGE_TOKEN` without isolated steps",
+                       "a policy that names the engine's or the steps' account as a maintainer",
+                       "a runner that is missing, lacks `FACTORY_EXCHANGE_DIR`, has a `git` older than 2.46 or runs its probe as the engine's user or root"):
+            with self.subTest(reason=reason[:40]):
+                self.assertIn(reason, row)
 
     def test_triage_never_proves(self):
         triage = flat(read(STATES)).split("## Triage", 1)[1].split("## Retries", 1)[0]

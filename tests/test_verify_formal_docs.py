@@ -267,10 +267,8 @@ QA_LINE = (
     "reads (the first of CLAUDE.md, AGENTS.md and the qa-rules skill whose ## QA "
     "section declares a command other than deploy-env, or CLAUDE.md's ## QA section, "
     "added when it has none, when none does); qa main then runs it as the formal "
-    "suite: exit 0 passes unless its output shows a mismatch or a changed file; 69, a "
-    "signal or a timeout is NOT RUN; any other exit is RED; and a failure is NOT RUN "
-    "instead of RED when qa's setup changed tracked files."
-)
+    "suite"
+)  # how qa main reads the formal suite's exit is pinned once, in test_qa_docs.py (FORMAL_EXIT)
 SELF_CONTAINED = (
     "The verify skill is self-contained: it cites no rule number and no file of this "
     "plugin, and states its own replay and never-weaken rules."
