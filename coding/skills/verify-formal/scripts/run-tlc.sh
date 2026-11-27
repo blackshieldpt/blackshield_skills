@@ -19,7 +19,7 @@ dir_of() {
     */*) d=${1%/*}; [ -n "$d" ] || d=/ ;;
     *) d=. ;;
   esac
-  (cd "$d" && pwd -P)
+  (CDPATH= cd -- "$d" && pwd -P)
 }
 
 # 1. Usage.
@@ -33,7 +33,7 @@ cfg_dir=$(dir_of "$cfg") || usage
 
 # 2. Java 11+.
 command -v java >/dev/null 2>&1 || { echo "NOT RUN: java not found (TLC needs Java 11+)" >&2; exit 69; }
-out=$(java -version 2>&1) || out=""
+out=$(java -version 2>&1 | grep -v -e '^Picked up ' -e '^NOTE: Picked up ') || out=""
 q=""
 case $out in
   *\"*) q=${out#*\"}; q=${q%%\"*} ;;
@@ -84,8 +84,13 @@ if [ ! -f "$jar" ]; then
   mv "$tmpjar" "$jar"
 fi
 
-# 6. Checksum, every run.
-got=$(hash_of "$jar") || got=""
+# 6. Copy, then checksum the copy: TLC runs the bytes that were hashed.
+meta=$(mktemp -d) || { echo "NOT RUN: no writable temp directory" >&2; exit 69; }
+trap 'rm -rf "$meta"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+cp "$jar" "$meta/tla2tools.jar" 2>/dev/null || { echo "NOT RUN: could not copy $jar" >&2; exit 69; }
+got=$(hash_of "$meta/tla2tools.jar") || got=""
 if [ "$got" != "$SHA256" ]; then
   if [ "$own" = 1 ]; then
     rm -f "$jar"
@@ -96,7 +101,5 @@ if [ "$got" != "$SHA256" ]; then
 fi
 
 # 7. Run.
-meta=$(mktemp -d) || { echo "NOT RUN: no writable temp directory" >&2; exit 69; }
-trap 'rm -rf "$meta"' EXIT
 cd "$spec_dir"
-rc=0; java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -metadir "$meta" -config "${cfg##*/}" "${spec##*/}" || rc=$?; exit $rc
+rc=0; java -XX:+UseParallelGC -cp "$meta/tla2tools.jar" tlc2.TLC -workers 1 -metadir "$meta" -config "${cfg##*/}" "${spec##*/}" || rc=$?; exit $rc

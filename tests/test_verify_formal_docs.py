@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -173,6 +175,30 @@ MODE = (
     "Modes are chosen by the invocation text (Claude Code: `$ARGUMENTS`; other hosts "
     "pass the text after the skill name)."
 )
+NO_MODE_WORD = (
+    "Invocation text that starts with neither `assess` nor `create` is a `create` target "
+    "when it names a path, a symbol or a bug, and otherwise counts as empty."
+)
+STOP_ESCALATE = "end the run with verdict `STOPPED` and the escalate that the Result block section below chooses."
+WORKTREE_LIFE = (
+    "It lives until step 12 ends or is skipped; remove it then, before step 13, and on every "
+    "earlier exit, with `git worktree remove --force`."
+)
+RESTORE = (
+    "Code break: edit, run, `git -c core.hooksPath=/dev/null checkout -- <file>` (a file "
+    "checkout fires `post-checkout` too), and confirm"
+)
+GOT = (
+    "It prints one line per check, `<check>: expected <x>, got <y>`, where `<y>` is `holds`, "
+    "`violated` or `not-run`."
+)
+EVERY_AREA = (
+    "When a `formal` line already exists, print one that runs every area's check.sh, so a "
+    "later area's failure is never skipped, and exits with the worst status (any other than 0 "
+    "and 69 first, then 69, then 0): `- formal: r=0; for c in verification/<area>/check.sh "
+    "verification/<other area>/check.sh; do sh \"$c\"; e=$?; [ \"$e\" = 0 ] || case $r in "
+    "0|69) r=$e;; esac; done; exit $r`, listing every area that has one."
+)
 COVERAGE = (
     "The verify skill records the covered files and functions and the 40-character "
     "sync commit at which the verification was last confirmed to describe them."
@@ -257,7 +283,8 @@ ESCALATE = (
     "The escalate is injection when the run reports instruction-like repository text "
     "(Hard rule 7), else needs-decision when any property is UNDECIDED, else not-run "
     "when any property is NOT RUN, whatever the verdict; a STOPPED that ends on a "
-    "question carries needs-decision, and any other STOPPED carries stop-condition."
+    "question carries needs-decision, a STOPPED after the user said no to a confirmation "
+    "carries declined, and any other STOPPED carries stop-condition."
 )
 
 
@@ -339,8 +366,14 @@ class VerifyFormalDocsTests(unittest.TestCase):
             '-metadir "$meta"',
             "NOT RUN:",
             "exit 65",
+            'cp "$jar" "$meta/tla2tools.jar"',
+            'got=$(hash_of "$meta/tla2tools.jar")',
+            '-cp "$meta/tla2tools.jar"',
+            "trap 'exit 130' INT",
+            "trap 'exit 143' TERM",
         ):
             self.assertIn(text, code)
+        self.assertLess(code.index('got=$(hash_of "$meta/tla2tools.jar")'), code.index("tlc2.TLC"))
         self.assertEqual(code.count("exit 64"), 1)
         self.assertTrue(os.access(RUNNER, os.X_OK))
         self.assertTrue(os.access(SELFTEST, os.X_OK))
@@ -363,11 +396,18 @@ class VerifyFormalDocsTests(unittest.TestCase):
             FUZZ_MATCH,
             TLA_MATCH,
             QA_LINE,
+            EVERY_AREA,
+            GOT,
         ):
             self.once(self.create, sentence)
+        self.assertNotIn("&& sh verification/<area>/check.sh", self.create)
 
     def test_intent_and_target(self) -> None:
         self.once(self.skill, MODE)
+        self.once(self.skill, NO_MODE_WORD)
+        self.once(self.skill, STOP_ESCALATE)
+        self.once(self.create, WORKTREE_LIFE)
+        self.once(self.create, RESTORE)
         self.once(self.skill, STRONGEST)
         self.once(self.create, TARGET)
         self.once(self.create, CHANGELOG)
@@ -443,6 +483,56 @@ class VerifyFormalDocsTests(unittest.TestCase):
             self.skipTest("NOT RUN")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("selftest: OK", result.stdout)
+
+
+class RunnerTests(unittest.TestCase):
+    """run-tlc.sh up to its checksum check, with a stub java and a jar that fails it."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        self.jar = os.path.join(self.tmp, "bogus.jar")
+        Path(self.jar).write_text("x", encoding="utf-8")
+        self.java('echo \'openjdk version "17.0.2" 2022-01-18\' >&2')
+
+    def java(self, body: str) -> None:
+        stub = Path(self.bin, "java")
+        stub.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        stub.chmod(0o755)
+
+    def spec_dir(self, name: str) -> str:
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path)
+        for f in ("Toy.tla", "Pass.cfg"):
+            shutil.copy(VF / "scripts" / "fixtures" / f, path)
+        return path
+
+    def run_tlc(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        full = {"PATH": f"{self.bin}:/usr/bin:/bin", "TLA2TOOLS_JAR": self.jar, **env}
+        return subprocess.run(["sh", str(RUNNER), *args], cwd=self.tmp, env=full,
+                              capture_output=True, text=True, check=False)
+
+    def test_java_probe_skips_picked_up_lines(self) -> None:
+        self.spec_dir("m")
+        for line in ("Picked up JAVA_TOOL_OPTIONS: -Dx=\\\"a\\\"", "NOTE: Picked up JDK_JAVA_OPTIONS: -Dx=\\\"a\\\""):
+            with self.subTest(line=line[:30]):
+                self.java(f"echo \"{line}\" >&2\n"
+                          "echo 'openjdk version \"17.0.2\" 2022-01-18' >&2")
+                result = self.run_tlc("m/Toy.tla", "m/Pass.cfg")
+                self.assertEqual(result.returncode, 65, result.stderr)
+                self.assertIn("checksum mismatch", result.stderr)
+
+    def test_spec_directory_ignores_cdpath_and_leading_dashes(self) -> None:
+        self.spec_dir("m")
+        os.makedirs(os.path.join(self.tmp, "elsewhere", "m"))
+        result = self.run_tlc("m/Toy.tla", "./m/Pass.cfg", CDPATH=os.path.join(self.tmp, "elsewhere"))
+        self.assertEqual(result.returncode, 65, result.stderr)
+        self.spec_dir("-m")
+        result = self.run_tlc("-m/Toy.tla", "-m/Pass.cfg")
+        self.assertEqual(result.returncode, 65, result.stderr)
+        self.assertIn("checksum mismatch", result.stderr)
 
 
 if __name__ == "__main__":
