@@ -247,13 +247,13 @@ class ReleaseHygieneTests(unittest.TestCase):
         coding_manifest = json.loads(read(PLUGIN_MANIFESTS["coding"]))
         self.assertEqual(
             coding_manifest["version"],
-            "0.31.0",
+            "0.32.0",
             "coding plugin version changed; update the release with the tests",
         )
         review = REPO_ROOT / "coding" / "skills" / "review" / "SKILL.md"
         self.assertEqual(
             frontmatter(review).get("version"),
-            "0.9.0",
+            "0.9.1",
             "review version changed; update the release with the tests",
         )
         reconcile = REPO_ROOT / "coding" / "skills" / "reconcile-plans" / "SKILL.md"
@@ -271,7 +271,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         file_issue = REPO_ROOT / "coding" / "skills" / "file-issue" / "SKILL.md"
         self.assertEqual(
             frontmatter(file_issue).get("version"),
-            "0.8.0",
+            "0.8.1",
             "file-issue version changed; update the release with the tests",
         )
         resolve_issue = REPO_ROOT / "coding" / "skills" / "resolve-issue" / "SKILL.md"
@@ -289,13 +289,13 @@ class ReleaseHygieneTests(unittest.TestCase):
         qa = REPO_ROOT / "coding" / "skills" / "qa" / "SKILL.md"
         self.assertEqual(
             frontmatter(qa).get("version"),
-            "0.5.1",
+            "0.5.2",
             "qa version changed; update the release with the tests",
         )
         verify_formal = REPO_ROOT / "coding" / "skills" / "verify-formal" / "SKILL.md"
         self.assertEqual(
             frontmatter(verify_formal).get("version"),
-            "0.1.1",
+            "0.1.2",
             "verify-formal version changed; update the release with the tests",
         )
         factory = REPO_ROOT / "coding" / "skills" / "factory" / "SKILL.md"

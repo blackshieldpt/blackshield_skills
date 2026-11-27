@@ -1,7 +1,7 @@
 ---
 name: review
 description: "This skill should be used when the user asks for a review of code changes — a diff, branch, PR, commit, or files under version control — in a git repository: \"review my changes\", \"quick review of my branch\", \"review PR N\", \"look this over before I open a PR\", or \"review commit X\", with or without `--comment`, and even when they also ask to fix what it finds (it only reviews); invoked by resolve-issue as `review quick issue N`. A refutation-vetted, read-only audit across correctness, security, tests, performance, debt, dependencies and docs: every finding opened at the cited line, HIGH and MED findings sent to fresh-context refuters where the host has subagents, and a ranked findings table with an APPROVE / REVISE / BLOCK verdict. It never edits code. Not for documents, plans (a handoff plan under plans/ is coding:review-plan), prose, or a snippet pasted in chat; a bare \"code review\" naming no branch, PR or diff is the built-in /code-review. Requires git; PR targets use the bundled forge adapter."
-version: 0.9.0
+version: 0.9.1
 argument-hint: "[PR number | commit | A..B | paths] [issue N] [quick | deep] [security | tests | perf] [--comment]"
 ---
 

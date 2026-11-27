@@ -1,7 +1,7 @@
 ---
 name: verify-formal
 description: "This skill should be used when the user asks to \"formally verify X\", \"model-check this race\", \"can these two requests interleave badly\", \"prove this invariant holds\", \"write a TLA+ model of X\", \"fuzz this Go function for every input\", \"is this worth formal verification\", or \"which code here needs a model check\". Modes: `assess` rates where a model beats a test, building nothing; `create` models or fuzzes one promise the code makes, proves the check can fail, replays each counterexample against the real code and leaves a project-local verify skill with a check.sh. Never edits product code, and never commits or pushes unless asked. Not for a security vulnerability hunt (coding:audit-codebase-security), reviewing a diff, branch or PR (coding:review), writing a regression test for a fix (coding:resolve-issue), or post-merge acceptance against the running app (coding:qa)."
-version: 0.1.1
+version: 0.1.2
 argument-hint: "assess [<path or area>] | create [<area | bug | file:line>]"
 ---
 
