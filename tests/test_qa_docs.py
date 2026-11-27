@@ -54,6 +54,77 @@ RULE7 = (
 )
 
 
+FORMAL_SUITES = '`suite`, `e2e`, `smoke` and `formal` are the test suites.'
+FORMAL_RULE = (
+    '`formal` runs formal-verification checks, such as the '
+    '`verification/<area>/check.sh` scripts that `coding:verify-formal` generates. It '
+    'takes no marks (a mark on a `formal` line is ignored and reported), never starts '
+    'the app, never uses `test-one`, and always runs in the background: remove any '
+    'existing `<scratchpad>/qa-<run id>-formal.rc` and, in the same call, start it '
+    'from the worktree in its own process group as the launcher in Starting the app '
+    'does, with `RUN=\'(<formal command>); echo $? >"<scratchpad>/qa-<run '
+    'id>-formal.rc"\'` (each `\'` in the command written as `\'\\\'\'`), its output in '
+    '`<scratchpad>/qa-<run id>-formal.log` and its group in `<scratchpad>/qa-<run '
+    'id>-formal.pgid`, and poll in tool calls of 60 seconds or less; with no exit '
+    'code in that file when polling ends (the run times the verify skills record plus '
+    "the host's maximum command timeout, never more than 60 minutes in all), kill its "
+    'group (TERM, wait 10 seconds, KILL; never `stop`): it is NOT RUN. Once it has '
+    'finished, kill what is left of the group the same way, and remove no worktree '
+    'before that. `main` reads it by its exit status (post-merge.md §2).'
+)
+FORMAL_ORDER = (
+    '`formal` runs right after `setup`, before any other suite, and no other suite '
+    'starts until it has finished, even when the rules allow parallel runs. When `git '
+    'status --porcelain --untracked-files=no` prints something after `setup`, a '
+    'formal failure is NOT RUN ("setup changed tracked files") instead of RED, and an '
+    'exit 0 still passes: its checks compare the covered files in the working tree '
+    'with their sync commit, so a tracked file `setup` rewrote can fail them. When '
+    '`formal` passes on such a tree, the report lists the paths `git status` printed.'
+)
+FORMAL_EXIT = (
+    '`formal` is read by its exit status, and its output can only make the result '
+    'worse: exit 0 passed, unless it printed, at the start of a line and with no '
+    'space before its first colon, a `<file>: changed since <commit>` or '
+    '`<identifier>: files changed since <commit>` line, or a `<check>: expected <x>, '
+    'got <y>` line in which `<y>` holds where `<x>` expects a violation, or is a '
+    'violation where `<x>` is holds (a FINDING, UNDECIDED or limitation note in `<x>` '
+    "is not a difference, and a line of another shape, such as TLC's or Go's own "
+    'output, is no such line), which makes it a formal failure; such a line in which '
+    '`<y>` is not-run makes an exit 0 NOT RUN unless a failure line is also present; '
+    "exit 69, an exit above 128 (a signal), or a run the host's timeout stopped, is "
+    'NOT RUN ("formal checks could not run"); any other exit is a formal failure.'
+)
+FORMAL_LINES = (
+    'The report always lists the `expected <x>, got <y>` and `changed since` lines it '
+    "printed. For `formal`, the rules above on a suite's failing tests and on a suite "
+    'that cannot start or skips apply only through its exit status and the lines '
+    'named here, so a declared check script missing at `<sha>` is a formal failure.'
+)
+FORMAL_NO_BISECT = (
+    'Its output names checks, not tests, so a formal failure is never a build/crash '
+    'or UNCLASSIFIED failure, gets no flaky check and no culprit search, is never '
+    'filed by `--file`, and is reported as "culprit not searched (formal)".'
+)
+FORMAL_EXPECTED = (
+    'An exit 0 while the verify skill records expected violations passes by design: '
+    'each of those findings is tracked by its own issue.'
+)
+FORMAL_PRUNE = (
+    'Before starting `formal`, record `git worktree list`; after a formal run that a '
+    'signal or the timeout stopped, the report lists the git worktrees registered '
+    'then that `git worktree list` did not show before the run started, other than '
+    'any `qa-` worktree, and suggests `git worktree remove --force --force <path>` '
+    'for each, then `git worktree prune`.'
+)
+FORMAL_README = (
+    '`formal` runs checks such as the `check.sh` that `coding:verify-formal` '
+    'generates, right after `setup`, read by exit status: 0 passes; 69, a signal or a '
+    'timeout is NOT RUN; any other exit is RED (NOT RUN when `setup` changed tracked '
+    'files), never bisected. Its output can only make the result worse, and an '
+    'expected violation the verify skill records still passes, tracked by its issue.'
+)
+
+
 def flat(text: str) -> str:
     """Strip blockquote markers and collapse whitespace."""
 
@@ -1159,6 +1230,41 @@ class QaSkillTest(unittest.TestCase):
         fires = graders["fires-review"]
         self.assertIsNotNone(re.search(fires["input_match"], '{"skill": "coding:review"}'))
         self.assertIsNone(re.search(fires["input_match"], '{"skill": "other:review"}'))
+
+    def test_formal_suite_is_declared(self) -> None:
+        self.assertIn(FORMAL_SUITES, self.skill)
+        self.assertIn(FORMAL_RULE, self.skill)
+        self.assertLess(self.skill.index(FORMAL_SUITES), self.skill.index(FORMAL_RULE))
+        self.assertIn(
+            "then `formal`, `suite`, `e2e` and `smoke` one after another", self.post_merge
+        )
+        self.assertIn(FORMAL_ORDER, self.post_merge)
+        self.assertIn(
+            'An undeclared `e2e`, `smoke` or `formal` is listed as "not declared".',
+            self.post_merge,
+        )
+
+    def test_formal_is_read_by_exit_status(self) -> None:
+        text = self.post_merge
+        for sentence in (
+            FORMAL_EXIT,
+            FORMAL_LINES,
+            FORMAL_NO_BISECT,
+            FORMAL_EXPECTED,
+            FORMAL_PRUNE,
+            "RED: any CONSISTENT, ORDER-DEPENDENT or UNCLASSIFIED failure, "
+            "or any build/crash failure, or a formal failure that `setup`'s changes to tracked files did not make NOT RUN.",
+        ):
+            self.assertIn(sentence, text)
+        self.assertLess(text.index(FORMAL_EXIT), text.index("## 3. Flaky check"))
+        self.assertGreater(text.index(FORMAL_EXIT), text.index("## 2. Run"))
+
+    def test_readme_names_formal_suite(self) -> None:
+        section = re.search(r"(?ms)^#### QA\n(.*?)(?=^###)", README.read_text(encoding="utf-8"))
+        self.assertIsNotNone(section, "README has no QA section")
+        body = flat(section.group(1))
+        self.assertIn("The rules add `suite`, `e2e`, `smoke`, `formal` and `test-one`", body)
+        self.assertIn(FORMAL_README, body)
 
 
 if __name__ == "__main__":
