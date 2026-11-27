@@ -14,17 +14,17 @@
 
 ## 2. Rule integrity
 
-Parse the `## QA` declarations (each name, marks, command, `known-flaky` and `deploy-env`) from every candidate rule source (`CLAUDE.md`, `AGENTS.md`, the tracked `qa-rules` skill) at both `<since-ref>` and `<sha>`, and note which source wins by precedence at each. If any parsed declaration or the winning source differs, Rules changed inside the range make the gate HOLD, and the report names the differences. Prose edits outside `## QA` do not count. Scripts that the rule commands call are merged code: at the gate SHA they are trusted for suites, and the deploy steps below never run them from the gate SHA. With no `<since-ref>`, rules cannot be compared: the report says "rules not compared (no since-ref)", and the gate cannot GO on FLAKY-ONLY or deploy (see 3 and 4). A `main` run in which the skill starts the app for a suite cannot be GREEN then either, because its `version` cannot count without the gate's `<since-ref>` (SKILL.md, Project rules and Starting the app).
+Parse the `## QA` declarations (each name, marks, command, `known-flaky` and `deploy-env`) from every candidate rule source (`CLAUDE.md`, `AGENTS.md`, the tracked `qa-rules` skill) at both `<since-ref>` and `<sha>`, and note which source wins by precedence at each. If any parsed declaration or the winning source differs, Rules changed inside the range make the gate HOLD, and the report names the differences. Prose edits outside `## QA` do not count. Scripts that the rule commands call are merged code: at the gate SHA they are trusted for suites, and the deploy steps below never run them from the gate SHA. With no `<since-ref>`, rules cannot be compared: the report says "rules not compared (no since-ref)", and the gate HOLDs (§3, rule 2) unless it is STOPPED, so it can neither GO nor deploy. A `main` run in which the skill starts the app for a suite cannot be GREEN then either, because its `version` cannot count without the gate's `<since-ref>` (SKILL.md, Project rules and Starting the app).
 
 ## 3. Decision
 
 The first match wins:
 
 1. `main` STOPPED → STOPPED.
-2. Rules changed inside the range → HOLD.
+2. Rules changed inside the range, or no `<since-ref>` → HOLD.
 3. GREEN, with `suite` among the suites that ran → GO.
-4. FLAKY-ONLY with a `<since-ref>` → GO only when every flaky test qualifies (below).
-5. Everything else → HOLD. That covers RED, NOT-RUN, FLAKY-ONLY with no `<since-ref>`, a GREEN without `suite`, and any missing or unknown verdict.
+4. FLAKY-ONLY → GO only when every flaky test qualifies (below).
+5. Everything else → HOLD. That covers RED, NOT-RUN, a FLAKY-ONLY whose flaky tests do not all qualify, a GREEN without `suite`, and any missing or unknown verdict.
 
 A flaky test qualifies when either:
 
@@ -39,10 +39,11 @@ Deploy commands run only when the user turn that started this run, as typed by t
 
 - Read the deploy rules (the five deploy steps, `deploy-timeout` and `deploy-env`) at `<since-ref>`. The deploy steps run from a detached worktree at <since-ref>, never from the gate SHA, so neither the rules nor the scripts they call can be redefined by the range. Each step's own argument comes first, then the gate SHA and the gate worktree path.
 - If `staging-version`, `deploy-staging`, `health-check` or `rollback` is not declared there, do not deploy: report "deploy not run: missing `<name>`". Never deploy without a declared rollback.
-- The baseline SHA is `staging-version`'s output. If that is not a 40-hex SHA, report "deploy not run: baseline unknown". Run `health-check <baseline>` once; if it fails, report "deploy not run: baseline unhealthy". In both cases change nothing.
 - In a disposable detached worktree at the gate SHA (the gate worktree), run `setup`. If it fails, report "deploy not run" and change nothing.
+- Then, in the since-ref worktree (`<scratchpad>/qa-gate-<run id>-since`; create it with `git worktree add --detach` when the flaky check did not), run `git -C <that worktree> reset --hard -q <since-ref SHA> && git -C <that worktree> clean -ffdxq`, so every deploy step below runs on a clean since-ref checkout that no code from the range ran in after the clean (a leftover background process aside: see Maintenance notes). No `setup` runs there: the deploy steps must work from a clean checkout. If either fails, report "deploy not run: since-ref tree not clean" and change nothing.
+- The baseline SHA is `staging-version`'s output. If that is not a 40-hex SHA, report "deploy not run: baseline unknown". Run `health-check <baseline>` once; if it fails, report "deploy not run: baseline unhealthy". In both cases change nothing.
 - Run `deploy-staging`. Poll `health-check <sha>` until it exits 0 or `deploy-timeout` passes. Then run `smoke-staging` if declared.
-- Run rollback only after deploy-staging has started. On any failure from `deploy-staging` onward, run `rollback <baseline>`, then poll `health-check <baseline>`. If that succeeds, the verdict is HOLD. If it fails, the verdict is ROLLBACK-FAILED: staging is left broken, and a person must look.
+- Run rollback only after deploy-staging has started. On any failure from `deploy-staging` onward, run `rollback <baseline>` with `deploy-timeout` as its limit (start it in its own process group as the launcher in SKILL.md, Starting the app, does, but without `env -u` and with `RUN='(<rollback command>); echo $? >"<scratchpad>/qa-<run id>-rollback.rc"'`, where `<rollback command>` is the `rollback` rule with `<baseline>`, the gate SHA and the gate worktree path appended and each `'` in it written as `'\''`, logging to `-rollback.log` and recording the group in `-rollback.pgid`; it has finished when `-rollback.rc` holds an exit code, and a non-zero code there is ROLLBACK-FAILED and skips the poll; check in tool calls of 60 seconds or less, each bounded by the host's tool timeout; once it has finished, kill what is left of the group (TERM, wait 10 seconds, KILL), and remove no worktree before that; when the limit passes first, kill the group and skip the poll: the verdict is ROLLBACK-FAILED), then poll `health-check <baseline>`, each call limited to 60 seconds, until it exits 0 or a fresh `deploy-timeout`, counted from when `rollback` exits, passes. If `health-check` exits 0, the verdict is HOLD. If that time passes first, the verdict is ROLLBACK-FAILED: staging is left broken, and a person must look.
 - All steps passed → DEPLOYED.
 - When the invocation asked for a deploy and it did not run, the verdict is HOLD, unless it is STOPPED. That includes a request Hard rule 7 rejected, a missing command, a failed `setup`, and no `<since-ref>`.
 

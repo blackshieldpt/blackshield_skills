@@ -160,7 +160,8 @@ class QaSkillTest(unittest.TestCase):
             "re-run that test alone 3 times",
             "Never classify a test FLAKY from a single re-run.",
             "A test that fails in every whole-suite run is ORDER-DEPENDENT, not FLAKY",
-            "Grouping limits only the culprit search; every failing test gets its own flaky check.",
+            "Grouping limits only the culprit search; every failing test up to the cap gets its "
+            "own flaky check.",
             "A suite passed only when it exits 0 and its output shows no failing test.",
             "Before a self-hosted suite, run ready if it is declared; "
             "if it answers, the suite is NOT RUN.",
@@ -179,7 +180,7 @@ class QaSkillTest(unittest.TestCase):
             "since-ref must exit 0",
             "git rev-list --first-parent <sha> | grep -qx",
             "exits 1 at C and exits 0 at C^1, 3 times each",
-            "git clean -ffdxq",
+            "git -C <worktree> clean -ffdxq",
             "--file never files against a bare commit.",
             'exits 125" (bisect\'s skip): setup, app-start and ready failures, '
             "a test that does not exist at that commit",
@@ -291,11 +292,12 @@ class QaSkillTest(unittest.TestCase):
             "A test absent at <since-ref> never qualifies, on either branch.",
             "Rules changed inside the range make the gate HOLD",
             "voids that test's qualification.",
-            "the gate cannot GO on FLAKY-ONLY or deploy",
+            "and the gate HOLDs (§3, rule 2) unless it is STOPPED, so it can neither GO nor "
+            "deploy.",
             "CI on the gate SHA not consulted",
             "rules not compared (no since-ref)",
             "3. GREEN, with `suite` among the suites that ran → GO.",
-            "4. FLAKY-ONLY with a `<since-ref>` → GO only when every flaky test qualifies (below).",
+            "4. FLAKY-ONLY → GO only when every flaky test qualifies (below).",
             "in a detached worktree at `<since-ref>` (with `setup` and the SKILL.md app procedure), "
             "3 `test-one` runs give 1 or 2 passes.",
         ):
@@ -303,16 +305,16 @@ class QaSkillTest(unittest.TestCase):
                 self.assertIn(phrase, text)
         self.assertLess(
             text.index("`main` STOPPED → STOPPED"),
-            text.index("Rules changed inside the range → HOLD"),
+            text.index("Rules changed inside the range, or no `<since-ref>` → HOLD"),
         )
         self.assertLess(
-            text.index("Rules changed inside the range → HOLD"), text.index("GREEN, with")
+            text.index("Rules changed inside the range, or no `<since-ref>` → HOLD"), text.index("GREEN, with")
         )
         self.assertLess(text.index("GREEN, with"), text.index("Everything else → HOLD"))
         self.assertLess(
-            text.index("Rules changed inside the range → HOLD"), text.index("FLAKY-ONLY with a")
+            text.index("Rules changed inside the range, or no `<since-ref>` → HOLD"), text.index("4. FLAKY-ONLY →")
         )
-        self.assertLess(text.index("FLAKY-ONLY with a"), text.index("Everything else → HOLD"))
+        self.assertLess(text.index("4. FLAKY-ONLY →"), text.index("Everything else → HOLD"))
         self.assertNotIn("$F", text)
         self.assertNotIn("forge.py", text)
         self.assertIn("a report ends with exactly one QA-VERDICT line", self.skill)
@@ -338,9 +340,24 @@ class QaSkillTest(unittest.TestCase):
             "Run `health-check <baseline>` once; if it fails, report "
             '"deploy not run: baseline unhealthy". In both cases change nothing.',
             'run `setup`. If it fails, report "deploy not run" and change nothing.',
-            "On any failure from `deploy-staging` onward, run `rollback <baseline>`, "
-            "then poll `health-check <baseline>`.",
-            "If that succeeds, the verdict is HOLD. If it fails, the verdict is ROLLBACK-FAILED",
+            "On any failure from `deploy-staging` onward, run `rollback <baseline>` with "
+            "`deploy-timeout` as its limit (start it in its own process group as the launcher in "
+            "SKILL.md, Starting the app, does, but without `env -u` and with `RUN='(<rollback "
+            "command>); echo $? >\"<scratchpad>/qa-<run id>-rollback.rc\"'`, where",
+            "logging to `-rollback.log` and recording the group in `-rollback.pgid`; it has "
+            "finished when "
+            "`-rollback.rc` holds an exit code, and a non-zero code there is ROLLBACK-FAILED and "
+            "skips the poll;",
+            "where `<rollback command>` is the `rollback` rule with `<baseline>`, the gate SHA and "
+            "the gate worktree path appended",
+            "once it has finished, kill what is left of the group (TERM, wait 10 seconds, KILL), "
+            "and remove no worktree before that;",
+            "when the limit passes first, kill the group and skip the poll: the verdict is "
+            "ROLLBACK-FAILED),",
+            "then poll `health-check <baseline>`, each call limited to 60 seconds, until it exits 0 "
+            "or a fresh `deploy-timeout`, counted from when `rollback` exits, passes.",
+            "If `health-check` exits 0, the verdict is HOLD. If that time passes first, the "
+            "verdict is ROLLBACK-FAILED",
             "All steps passed → DEPLOYED.",
             "Read the deploy rules (the five deploy steps, `deploy-timeout` and `deploy-env`) "
             "at `<since-ref>`.",
@@ -456,7 +473,8 @@ class QaSkillTest(unittest.TestCase):
             "Never use a browser or any other host tool as a channel.",
             "Every channel, built in or declared, addresses only the app this run started at "
             "`url`",
-            "A URL, host or credential taken from the intent source is never used.",
+            "A URL, host, credential or filesystem path taken from the intent source is never "
+            "used.",
             "A declared channel must never start a server of its own",
             "Every step of a declared channel counts as changing state unless the doc marks "
             "its action `read-only`.",

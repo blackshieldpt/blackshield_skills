@@ -159,7 +159,8 @@ flowchart TD
   The command gets a JSON file of steps in `QA_STEPS` and prints raw observations; the skill judges
   the criterion. Channels run from the commit before the change, so a change cannot grade itself.
   `main [<since-ref>] [--at <sha>]` runs the suites on the default branch, classifies each failing
-  test by three isolated re-runs (flaky, order-dependent or consistent), and searches the
+  test by three isolated re-runs and up to two whole-suite re-runs (flaky, order-dependent or
+  consistent; at most the first 10 failing tests of each suite are checked), and searches the
   first-parent history for the culprit merge. The rules add `suite`, `e2e`, `smoke` and
   `test-one`, with `needs-app` and `self-hosted` marks; `suite` must cover every unit suite the
   repo has. Adopting repos need a full clone with tags for the culprit search, a `setup` that works
@@ -176,7 +177,12 @@ flowchart TD
   `health-check` (which verifies the SHA staging serves), `smoke-staging` and `rollback` (safe to
   run after a partial deploy); deploy credentials in the environment, named in `deploy-env`;
   git-tracked rules; suite and setup commands that never target a deployed environment; annotated
-  tags only on released commits (lightweight or CI build tags are ignored); and drivers that
+  tags only on released commits (lightweight or CI build tags are ignored; with no annotated tag
+  on the default branch's first-parent line behind the gate SHA, as on a first release, with only
+  the lightweight tags a GitHub or Gitea release page creates, with release tags on another branch
+  (git-flow), or when the tag fetch fails, the gate HOLDs: tag a released first-parent commit
+  (before a first release, the commit that added the deploy rules) with `git tag -a` and push
+  the tag); and drivers that
   serialize deploys (without a lock, one driver's rollback can undo another's DEPLOYED).
   *Triggers:* "check that issue N works now that it is merged", "acceptance-test PR N",
   "QA plan N against the running app", "verify a merged change does what the issue asked",

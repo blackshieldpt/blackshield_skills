@@ -2,7 +2,7 @@
 
 `$F` is `_shared/forge.py` next to this skill's directory: `<base directory>/../_shared/forge.py`, where the base directory holds this skill's `SKILL.md` (for a reference file, the skill that loaded it). Resolve it to an absolute path once. Always run it with `python3 -I`: `-I` ignores `PYTHON*` variables and user site-packages, so a module planted in the repository being worked on, or reached through `PYTHONPATH`, is not imported. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/forge.py` is a Claude-only fallback. Subagents do not see this paragraph; pass them the absolute path. On a non-zero exit, print stderr and follow this skill's stop rule: 2 = usage, unsupported forge or missing configuration; 3 = authentication; 4 = not found; 5 = conflict; 1 = other failure. Exit 2 alone does not prove the forge is unsupported.
 
-The Hard rules, project rules, app start procedure and report format are in `SKILL.md`; this file is the procedure for `main [<since-ref>] [--at <sha>]`.
+The Hard rules, project rules, app start procedure and report format are in `SKILL.md`; this file is the procedure for `main [<since-ref>] [--at <sha>] [--file]`.
 
 ## 1. Head
 
@@ -13,6 +13,7 @@ The Hard rules, project rules, app start procedure and report format are in `SKI
 - Create a disposable detached worktree: `git worktree add --detach <scratchpad>/qa-main-<run id> <sha>`, with `<run id>` unique per run as SKILL.md defines it. Remove it with `--force` on every exit path. Never remove a worktree this run did not create: list any other registered `qa-main-*` worktree (crashed or concurrent) in the report instead.
 - On the forge-failure fallback, `<upstream>` may be a fork's own copy, so GREEN is not possible: the verdict is at most NOT RUN ("upstream unverified").
 - Resolve `<since-ref>` now, before `setup` runs, by the rules in §4, whether or not anything is bisected later. Every command this run starts has the deploy-env variables unset that are named in the rules at `<sha>`, and at `<since-ref>` whenever it names a commit, even one that fails §4's first-parent check (SKILL.md's deploy-env bullet). When `gate` started this run, the variables in the set it passes are unset as well; a `--at` the user typed is a standalone run.
+- Unless `gate` started this run (the gate's §2 compares rules itself), compare the `## QA` declarations at `<sha>` with those at `<since-ref>`, parsed as release-gate.md §2 parses them, and name every difference in the report. When `<since-ref>` names no commit, equals `<sha>` or fails the first-parent check in §4, the report says "rules not compared (no since-ref)".
 
 ## 2. Run
 
@@ -31,12 +32,13 @@ In that worktree, run `setup` once (with the host's maximum timeout), then `suit
 
 ## 3. Flaky check
 
-For each failing test, re-run that test alone 3 times at the same commit with `test-one` (or `test-one-<suite>`), starting and stopping the app around each run when its suite needs it. Classify each run from the runner's output, the way step 5 does. A run whose output does not show the named test running makes the test UNCLASSIFIED.
+For each failing test, up to the cap below, re-run that test alone 3 times at the same commit with `test-one` (or `test-one-<suite>`), starting and stopping the app around each run when its suite needs it. Classify each run from the runner's output, the way step 5 does. A run whose output does not show the named test running makes the test UNCLASSIFIED.
 
 - 1 or 2 passes: provisionally FLAKY (record the pattern; the whole-suite rule below can override it). 0 passes: CONSISTENT.
 - Never classify a test FLAKY from a single re-run.
-- For any test with at least one pass alone, re-run the whole suite up to twice. A test that fails in every whole-suite run is ORDER-DEPENDENT, not FLAKY, whatever its alone results. FLAKY needs 1 or 2 passes alone, or 3 passes alone, together with at least one passing whole-suite run. ORDER-DEPENDENT counts as RED: order and shared-state dependence is the typical two-PR integration bug.
-- Grouping limits only the culprit search; every failing test gets its own flaky check. Group CONSISTENT failures by suite and error signature, and bisect at most one representative per group, at most 5 groups. Report the other group members as "culprit not searched (same signature as <test>)", and groups beyond the cap as "culprit not searched (cap)". If the number of failing tests makes per-test checks impractical, every test left unchecked is UNCLASSIFIED (RED).
+- For any test with at least one pass alone, re-run the whole suite up to twice; those runs are shared by every test in the suite, so a suite is re-run at most twice. A test that fails in every whole-suite run is ORDER-DEPENDENT, not FLAKY, whatever its alone results. FLAKY needs 1 or 2 passes alone, or 3 passes alone, together with at least one passing whole-suite run. ORDER-DEPENDENT counts as RED: order and shared-state dependence is the typical two-PR integration bug.
+- Grouping limits only the culprit search; every failing test up to the cap gets its own flaky check. Group CONSISTENT failures by suite and error signature, and bisect at most one representative per group, at most 5 groups. Report the other group members as "culprit not searched (same signature as <test>)", and groups beyond the cap as "culprit not searched (cap)".
+- The cap: flaky-check at most the first 10 failing tests of each suite, in the order the suite's first run names them; every other failing test is UNCLASSIFIED (RED), reported as "flaky check not run (cap)".
 - Without a declared `test-one`, a failing test is UNCLASSIFIED. It counts as RED, and no culprit search runs for it.
 
 ## 4. Range
@@ -50,9 +52,9 @@ The culprit search runs only for CONSISTENT failures and build/crash failures; `
 
 Write a script to the scratchpad directory, outside the worktree.
 
-- It first `cd`s into the worktree and aborts with 125 unless `git rev-parse --show-toplevel` equals `(cd <worktree> && pwd -P)` (git prints the physical path; macOS temp directories are symlinks). It exports `QA_WORKTREE` and `QA_PRIMARY` like every rule command. Inside the script, "the SHA under test" (for the SKILL.md HEAD and `version` checks) is the `git rev-parse HEAD` that bisect checked out. It starts the app with the SKILL.md procedure written as a plain shell sequence: a poll loop bounded by `ready-timeout`, and per-run file names.
-- It runs `setup` and starts the app when the test's suite needs it. "ready answered before start" makes it exit 125, and so does the self-hosted pre-check. It then runs `test-one <name>`. For a build/crash failure it runs `setup` and the suite instead. It exits 1 when the same error signature recurs, and 0 only when setup and the build finish with no compile or crash error at all; any other compile or crash error exits with code 125. That overrides the 125 rule for setup errors carrying the target signature.
-- A `trap` on EXIT stops the app, then runs `git reset --hard -q && git clean -ffdxq` in the worktree. `setup` re-runs at every step, so files it wrote, ignored ones included, never block the next checkout.
+- It first `cd`s into the worktree and aborts with 125 unless `git rev-parse --show-toplevel` equals `(cd <worktree> && pwd -P)` (git prints the physical path; macOS temp directories are symlinks). It unsets the deploy-env variables (SKILL.md, Project rules) and exports `QA_WORKTREE` and `QA_PRIMARY`, like every rule command. Inside the script, "the SHA under test" (for the SKILL.md HEAD and `version` checks) is the `git rev-parse HEAD` that bisect checked out. It starts the app with the SKILL.md procedure written as a plain shell sequence: a poll loop bounded by `ready-timeout`, and per-run file names.
+- It runs `setup` and starts the app when the test's suite needs it. "ready answered before start" makes it exit 125, and so does the self-hosted pre-check. It then runs `test-one <name>`. For a build/crash failure it runs `setup` and the suite instead. It exits 1 when the same error signature recurs, and 0 only when setup and the build finish with no compile or crash error at all; any other compile or crash error exits with code 125. So for a build/crash target, a setup error that carries the target's own signature exits 1, not 125 like the other setup failures in the exit-code list below.
+- Right after that toplevel check passes, before `setup` runs, it sets a `trap` on EXIT that stops the app only once this run of the script has started it (SKILL.md, Starting the app), then runs `git -C <worktree> reset --hard -q && git -C <worktree> clean -ffdxq`. `setup` re-runs at every step, so files it wrote, ignored ones included, never block the next checkout.
 - Exit codes come from the output, never from the runner's exit status alone, because runners overload exit codes (`go test` returns 1 for build and test failures alike):
   - 1 only when the output shows the named test ran and failed (or, for build/crash, the same build failure recurred);
   - 0 only when the output shows it ran and passed (for build/crash: no compile or crash error at all);
@@ -99,4 +101,4 @@ Pick the verdict from this list: first match wins, in this order:
 3. FLAKY-ONLY: at least one failure, and every failure FLAKY.
 4. GREEN: `suite` ran and passed, and every other declared suite ran and passed.
 
-Report `<sha>`, the range used, the suites that ran, those not declared and those uncovered. Known limits: a test renamed inside the range blames the renaming commit, and a direct push with a generic message ("fix tests") can be wrongly attributed. Remove the worktree and end with `QA-VERDICT: main <RED|NOT-RUN|FLAKY-ONLY|GREEN|STOPPED> <sha>`, printing `-` in place of `<sha>` when STOPPED. When `gate` runs this procedure, omit that line: the gate's own line ends the report.
+Report `<sha>`, the range used, the suites that ran, those not declared and those uncovered, the `## QA` differences from §1 (or the reason §1 gave for not comparing them; when `gate` started this run, "rules compared by gate"), and "deploy-env read at the ref under test only" when §1 read deploy-env at `<sha>` alone. Known limits: a test renamed inside the range blames the renaming commit, and a direct push with a generic message ("fix tests") can be wrongly attributed. Remove the worktree and end with `QA-VERDICT: main <RED|NOT-RUN|FLAKY-ONLY|GREEN|STOPPED> <sha>`, printing `-` in place of `<sha>` when STOPPED. When `gate` runs this procedure, omit that line: the gate's own line ends the report.
