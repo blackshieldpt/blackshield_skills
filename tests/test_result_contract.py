@@ -353,8 +353,9 @@ class ResultContractTests(unittest.TestCase):
 
     def test_readme_names_result_contract(self) -> None:
         self.assertIn(
-            "The forge adapter, the harness contract and the result contract live in "
-            "`coding/skills/_shared/`.",
+            "The forge adapter, the harness contract, the result contract and the "
+            "factory policy parser (`factory_policy.py`, documented in "
+            "`factory-policy.md`) live in `coding/skills/_shared/`.",
             flat(read(README)),
         )
 

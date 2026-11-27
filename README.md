@@ -266,7 +266,7 @@ merges.
 | `qa` | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`; needs network) | yes (`forge.py`) |
 | `verify-formal` | yes | yes (install `_shared`) | yes (install `_shared`; needs network and a writable cache, or `TLA2TOOLS_JAR`) | yes |
 
-The forge adapter, the harness contract and the result contract live in `coding/skills/_shared/`. Every coding skill's report carries the result block that `result-contract.md` defines, placed as its rule 1 says, for scripts and other drivers to read. For `qa`, drivers also check that the block agrees with the QA-VERDICT line.
+The forge adapter, the harness contract, the result contract and the factory policy parser (`factory_policy.py`, documented in `factory-policy.md`) live in `coding/skills/_shared/`. Every coding skill's report carries the result block that `result-contract.md` defines, placed as its rule 1 says, for scripts and other drivers to read. For `qa`, drivers also check that the block agrees with the QA-VERDICT line.
 `review` PR reads and the `reconcile-plans` PR fallback run through the adapter: `gh` on GitHub, the
 REST API on Forgejo/Gitea. On Forgejo/Gitea the reconcile fallback can confirm a merge but never proves
 its absence: an empty list there leaves the plan unverified. On OpenCode and Codex they also need `_shared` installed beside the skills,
@@ -359,7 +359,7 @@ done
 The block is idempotent and runs in a subshell, so an `exit 1` cannot close your terminal.
 
 - `-sfn` replaces an existing link, and the loop aborts if a folder has no `SKILL.md`.
-- `coding/skills/_shared` (the forge adapter, harness contract and result contract) is not a skill. It is
+- `coding/skills/_shared` (the forge adapter, harness contract, result contract and factory policy parser) is not a skill. It is
   linked after the loop as `$DEST/_shared`, because coding skills resolve
   `../_shared/forge.py` and `../_shared/result-contract.md`. The block refuses to replace a `$DEST/_shared` that is not a link;
   if that name collides with another collection's `_shared`, use a separate `DEST`.
