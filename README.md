@@ -242,7 +242,7 @@ flowchart TD
   policy grants it and the pull request's checks pass, using `FACTORY_MERGE_TOKEN`; the repository must
   restrict merges into its default branch to that credential's identity. Anything the engine cannot move
   on is labelled `factory:needs-human` and assigned to the policy's maintainers. Deploys and proving
-  steps are not part of it. The states and labels are in `coding/skills/factory/references/states.md`.
+  steps are not part of it. The states and labels are in `coding/skills/factory/references/states.md`. Unattended runs need the host setup in `coding/skills/factory/references/runtime.md`: each step runs as another user through a step runner, and `live` mode refuses to start without one.
   *Triggers:* "run the factory tick", "advance the software factory", "show the factory status", "what
   is the factory working on", "would the factory prove issue N first".
 
