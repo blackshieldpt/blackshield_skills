@@ -296,8 +296,7 @@ A run that ends on a question for which this skill's row in that file names no v
 prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `branch`, `pr`,
 `commit`, `range`, `paths`, `issue`. Its `verdict` is one of `APPROVE`, `REVISE`, `BLOCK`,
 `STOPPED`. Its `artifacts` use `pr:`, `issue:`, `sha:`. Its `kind` lists the kinds of the
-findings it reported. Its `severity` is the highest severity of the findings it reported,
-mapped as this skill's row says, or `-` when it reported none. Its `escalate` follows this
+findings it reported. Its `severity` follows this skill's row in that file. Its `escalate` follows this
 skill's row in that file. The posted comment never includes the result block. With
 `--comment`, print the result block after the post's outcome, so it ends the run's last
 message. When fixes were requested, the `/coding:resolve-issue` line comes immediately

@@ -56,6 +56,24 @@ class FactoryDocsTest(unittest.TestCase):
         self.assertIn("`## Factory` section", description)
         self.assertIn("Not for fixing one issue by hand (coding:resolve-issue)", description)
 
+    def test_readme_describes_the_factory(self):
+        readme = " ".join(read(REPO_ROOT / "README.md").split())
+        for sentence in (
+            "A deterministic engine decides only from its own records in the workspace, the policy at upstream "
+            "main, the label events of the policy's maintainers and each step's result block, never from issue "
+            "or pull request text.",
+            "the repository must restrict merges into its default branch to that credential's identity and the "
+            "maintainers who merge the work the policy leaves at `pr`.",
+            "Proving steps are not part of it; the separate `deploy` routine runs `qa gate deploy` only for what "
+            "the factory merged at `merge+staging` and `qa` accepted.",
+            "and `live` mode, or any tick whose environment holds `FACTORY_MERGE_TOKEN`, refuses to start "
+            "without one.",
+        ):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, readme)
+        for stale in ("only from labels on the item's issue", "Deploys and proving steps are not part of it"):
+            self.assertNotIn(stale, readme)
+
     def test_hard_rules_pinned(self):
         body = flat(read(SKILL))
         for number, rule in enumerate(HARD_RULES, 1):

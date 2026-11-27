@@ -234,15 +234,17 @@ flowchart TD
   `coding/skills/_shared/factory-policy.md`). `tick` runs at most one step of one item: it advances an
   item in a working state, merges an issue's pull request when the policy allows it, or starts the oldest
   new item within the day's budget. `triage <N>` shows whether an item would get a proving step (in this
-  version never) and `status` lists every factory item; both only read. A deterministic engine decides,
-  only from labels on the item's issue, the policy at upstream main and each step's result block, never
-  from issue or pull request text. It runs in a clone set up with `git config factory.workspace true`.
+  version never) and `status` lists every factory item; both only read. A deterministic engine decides
+  only from its own records in the workspace, the policy at upstream main, the label events of the policy's
+  maintainers and each step's result block, never from issue or pull request text. It runs in a clone set up with `git config factory.workspace true`.
   Each step runs as its own `claude -p` process in a separate worktree, without the merge credential.
   Only issue items are merged unattended, by the engine itself at the head it classified, when a `live`
   policy grants it and the pull request's checks pass, using `FACTORY_MERGE_TOKEN`; the repository must
-  restrict merges into its default branch to that credential's identity. Anything the engine cannot move
-  on is labelled `factory:needs-human` and assigned to the policy's maintainers. Deploys and proving
-  steps are not part of it. The states and labels are in `coding/skills/factory/references/states.md`. Unattended runs need the host setup in `coding/skills/factory/references/runtime.md`: each step runs as another user through a step runner, and `live` mode refuses to start without one.
+  restrict merges into its default branch to that credential's identity and the maintainers who merge
+  the work the policy leaves at `pr`. Anything the engine cannot move
+  on is labelled `factory:needs-human` and assigned to the policy's maintainers. Proving steps are not
+  part of it; the separate `deploy` routine runs `qa gate deploy` only for what the factory merged at
+  `merge+staging` and `qa` accepted. The states and labels are in `coding/skills/factory/references/states.md`. Unattended runs need the host setup in `coding/skills/factory/references/runtime.md`: each step runs as another user through a step runner, and `live` mode, or any tick whose environment holds `FACTORY_MERGE_TOKEN`, refuses to start without one.
   *Triggers:* "run the factory tick", "advance the software factory", "show the factory status", "what
   is the factory working on", "would the factory prove issue N first".
 
@@ -286,7 +288,7 @@ merges.
 | `verify-formal` | yes | yes (install `_shared`) | yes (install `_shared`; needs network and a writable cache, or `TLA2TOOLS_JAR`) | yes |
 | `factory` | yes | yes (`forge.py`; install `_shared`; `tick` needs the `claude` command) | yes (`forge.py`; install `_shared`; `tick` needs the `claude` command) | yes (`forge.py`; token) |
 
-The forge adapter, the harness contract, the result contract and the factory policy parser (`factory_policy.py`, documented in `factory-policy.md`) live in `coding/skills/_shared/`. Every coding skill's report carries the result block that `result-contract.md` defines, placed as its rule 1 says, for scripts and other drivers to read. For `qa`, drivers also check that the block agrees with the QA-VERDICT line.
+The forge adapter, the harness contract, the result contract, its block checker (`result_block.py`) and the factory policy parser (`factory_policy.py`, documented in `factory-policy.md`) live in `coding/skills/_shared/`. Every coding skill's report carries the result block that `result-contract.md` defines, placed as its rule 1 says, for scripts and other drivers to read. For `qa`, drivers also check that the block agrees with the QA-VERDICT line.
 `review` PR reads and the `reconcile-plans` PR fallback run through the adapter: `gh` on GitHub, the
 REST API on Forgejo/Gitea. On Forgejo/Gitea the reconcile fallback can confirm a merge but never proves
 its absence: an empty list there leaves the plan unverified. On OpenCode and Codex they also need `_shared` installed beside the skills,
@@ -331,7 +333,7 @@ which has no evals:
 claude plugin eval ./<plugin> --no-publish --trust-plugin
 ```
 
-- A full coding suite is 38 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
+- A full coding suite is 40 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
   case. Use `--case <glob>` or `--runs 1` while iterating.
 - Cases with a `context.scaffold_script` need `--scaffold`. Without it the fixture is not
   placed and the case is a false negative.
@@ -379,7 +381,7 @@ done
 The block is idempotent and runs in a subshell, so an `exit 1` cannot close your terminal.
 
 - `-sfn` replaces an existing link, and the loop aborts if a folder has no `SKILL.md`.
-- `coding/skills/_shared` (the forge adapter, harness contract, result contract and factory policy parser) is not a skill. It is
+- `coding/skills/_shared` (the forge adapter, harness contract, result contract, its block checker and factory policy parser) is not a skill. It is
   linked after the loop as `$DEST/_shared`, because coding skills resolve
   `../_shared/forge.py` and `../_shared/result-contract.md`. The block refuses to replace a `$DEST/_shared` that is not a link;
   if that name collides with another collection's `_shared`, use a separate `DEST`.

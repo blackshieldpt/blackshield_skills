@@ -42,9 +42,13 @@ STOPPED_PARAGRAPH = (
     "Every skill also has the verdict `STOPPED`: the run ended before it could render "
     "any other verdict. A `STOPPED` block never carries `escalate: none`. A `STOPPED` on "
     "a credential refusal (forge exit 3, or `auth` printing `\"authenticated\": false`) "
-    "carries `auth`. A `STOPPED` whose reason the skill's row does not name carries "
-    "`stop-condition`. A run that ends on a question for which the skill's row names no "
-    "verdict is `STOPPED` with `needs-decision`."
+    "carries `auth`. A `STOPPED` because the person running the skill said no to a "
+    "confirmation carries `declined`. Any other `STOPPED` whose reason the skill's row does "
+    "not name carries `stop-condition`. A `STOPPED` before a mode is chosen carries the first "
+    "of the row's mode tokens as its `mode`. A question that the same run continues after "
+    "once it is answered, such as a confirmation in an interactive run, prints no block; a "
+    "run that ends on a question for which the skill's row names no verdict, because no "
+    "answer can come (a non-interactive run), is `STOPPED` with `needs-decision`."
 )
 
 REVIEW_SENTENCE = (
@@ -110,8 +114,7 @@ def expected_sentences(cells: list[str]) -> list[str]:
         if kind == "yes" else "Its `kind` is `-`."
     )
     out.append(
-        "Its `severity` is the highest severity of the findings it reported, mapped as "
-        "this skill's row says, or `-` when it reported none."
+        "Its `severity` follows this skill's row in that file."
         if severity == "yes" else "Its `severity` is `-`."
     )
     out.append(ESCALATE_SENTENCE)
@@ -152,6 +155,12 @@ class ResultContractTests(unittest.TestCase):
         self.assertIn("result-contract: 1", text)
         keys = [row[0].strip("`") for row in table_rows(text, "| Key |")]
         self.assertEqual(keys, KEYS)
+        severity = {row[0].strip("`"): row[1] for row in table_rows(text, "| Key |")}["severity"]
+        self.assertIn(
+            "the highest severity among the findings that row counts, mapped as that row says, "
+            "or `-` when there is none",
+            severity,
+        )
         patterns = [row[1].strip("`") for row in table_rows(text, "| Type |")]
         self.assertEqual("^(" + "|".join(patterns) + ")$", TYPED.pattern)
 
@@ -204,6 +213,11 @@ class ResultContractTests(unittest.TestCase):
 
     def test_stopped_needs_a_reason(self) -> None:
         self.assertIn(STOPPED_PARAGRAPH, flat(read(CONTRACT)))
+        self.assertIn(
+            "`STOPPED`: `declined` after the user's no, else `stop-condition`, or `injection` under "
+            "Hard rule 7",
+            skills_table()["verify-formal"][6],
+        )
 
     def test_every_skill_has_a_row(self) -> None:
         names = {path.parent.name for path in CODING.glob("*/SKILL.md")}
@@ -272,8 +286,8 @@ class ResultContractTests(unittest.TestCase):
 
     def test_readme_names_result_contract(self) -> None:
         self.assertIn(
-            "The forge adapter, the harness contract, the result contract and the "
-            "factory policy parser (`factory_policy.py`, documented in "
+            "The forge adapter, the harness contract, the result contract, its block "
+            "checker (`result_block.py`) and the factory policy parser (`factory_policy.py`, documented in "
             "`factory-policy.md`) live in `coding/skills/_shared/`.",
             flat(read(README)),
         )

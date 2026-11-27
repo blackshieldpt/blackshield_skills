@@ -286,6 +286,28 @@ class ReviewBehaviourTests(unittest.TestCase):
                     self.assertFalse(pattern.search(form))
 
 
+class FactoryTriggerTests(unittest.TestCase):
+    """The factory fires on a tick and stays silent on a fix the user asks for directly."""
+
+    def test_factory_trigger_cases(self) -> None:
+        fires = {g["name"]: g for g in graders(load_case(CODING_EVALS / "factory-fires-on-tick"))}
+        self.assertEqual(fires["fires-factory"]["min"], 1)
+        for skill in ("coding:factory", "factory"):
+            self.assertTrue(skill_call_matches(fires["fires-factory"], skill), skill)
+        self.assertFalse(skill_call_matches(fires["fires-factory"], "other:factory"))
+        self.assertEqual(fires["does-not-fire-resolve-issue"]["max"], 0)
+        self.assertIn("run its tick", read(CODING_EVALS / "factory-fires-on-tick" / "prompt.md"))
+        silent = {g["name"]: g for g in graders(load_case(CODING_EVALS / "factory-silent-on-fix-issue"))}
+        self.assertEqual(silent["does-not-fire-factory"]["max"], 0)
+        for skill in ("coding:factory", "factory"):
+            self.assertTrue(skill_call_matches(silent["does-not-fire-factory"], skill), skill)
+        self.assertEqual(silent["fires-resolve-issue"]["min"], 1)
+        self.assertTrue(skill_call_matches(silent["fires-resolve-issue"], "coding:resolve-issue"))
+        cases = sorted(p.parent.name for p in CODING_EVALS.glob("*/case.yaml"))
+        self.assertEqual(len(cases), 40)
+        self.assertIn(f"A full coding suite is {len(cases)} cases", read(REPO_ROOT / "README.md"))
+
+
 class AllCasesTests(unittest.TestCase):
     """Every case in the repository is schema-loadable and consistently named."""
 
