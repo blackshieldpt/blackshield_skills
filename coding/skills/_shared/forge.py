@@ -1556,6 +1556,26 @@ def cmd_label_list(ctx: Context, args: argparse.Namespace) -> Any:
     return _gitea_label_list(ctx, args.limit)
 
 
+def _gh_label_delete(ctx: Context, name: str) -> dict[str, Any]:
+    run_command(["gh", "label", "delete", name] + _gh_selector(ctx) + ["--yes"])
+    return {"name": name, "deleted": True}
+
+
+def _gitea_label_delete(ctx: Context, name: str) -> dict[str, Any]:
+    _require_token(ctx)
+    for label in _gitea_labels(ctx, 1000):
+        if label.get("name") == name:
+            _http_json(ctx, "DELETE", _repo_path(ctx, f"/labels/{label['id']}"))
+            return {"name": name, "deleted": True}
+    raise ForgeError(EXIT_NOT_FOUND, f"label not found: {name}")
+
+
+def cmd_label_delete(ctx: Context, args: argparse.Namespace) -> Any:
+    if ctx.forge == "github":
+        return _gh_label_delete(ctx, args.name)
+    return _gitea_label_delete(ctx, args.name)
+
+
 def cmd_label_create(ctx: Context, args: argparse.Namespace) -> Any:
     if args.if_not_exists:
         if ctx.forge == "github":
@@ -1703,6 +1723,10 @@ def build_parser() -> argparse.ArgumentParser:
     label_create.add_argument("--color", required=True)
     label_create.add_argument("--if-not-exists", action="store_true")
 
+    label_delete = label_sub.add_parser("delete")
+    _add_repo(label_delete)
+    label_delete.add_argument("name")
+
     return parser
 
 
@@ -1745,6 +1769,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
     handler = {
         "list": cmd_label_list,
         "create": cmd_label_create,
+        "delete": cmd_label_delete,
     }[args.label_command]
     return handler(ctx, args)
 
