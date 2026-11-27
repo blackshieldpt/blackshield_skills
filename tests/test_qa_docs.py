@@ -624,6 +624,141 @@ class QaSkillTest(unittest.TestCase):
         )
         self.assertNotIn("fewer than 100 commits", self.post_merge)
 
+    def test_pre_change_baseline_is_defined_once(self) -> None:
+        self.assertEqual(self.skill.count("## Pre-change baseline"), 1)
+        section = self.skill[
+            self.skill.index("## Pre-change baseline") : self.skill.index("## Starting the app")
+        ]
+        for sentence in (
+            "and read the rules there, before any rule command runs; record it in the report.",
+            "A plan SHA (a plan row whose cell ends in a merged SHA; a `merged #N` cell is a PR): "
+            "`git merge-base --all <P> <M>`, when it prints exactly one commit,",
+            "(`git merge-base --is-ancestor <plan SHA> <P>` must exit 1)",
+            "In a shallow clone (`git rev-parse --is-shallow-repository` prints `true`) it is "
+            "unknown.",
+            "A PR with 1 to 99 listed `commits` (from `pr view`): first `git fetch <upstream> "
+            "refs/pull/<N>/head`",
+            "if that fails, or a listed commit or one of its parents is still missing locally, the "
+            "baseline is unknown.",
+            "form the set U; B is the member of U that every other member is an ancestor of, when "
+            "there is exactly one and it is an ancestor of M.",
+            "(`git merge-base --is-ancestor <c> <candidate>` must exit 1 for each)",
+            "(2) every member of U is the candidate or an ancestor of it (`git merge-base "
+            "--is-ancestor <u> <candidate>` must exit 0 for each)",
+            "An exit other than 0 or 1 from these checks (128: a missing object) is STOPPED.",
+            "When it is unknown, `accept` starts no rule command (no `setup`, app or channel): "
+            "every criterion is NOT RUN (\"pre-change baseline unknown\") and the verdict is "
+            "INCONCLUSIVE.",
+            "For such a PR, when M has two parents: M^1 if it is usable, else B if it is usable.",
+            "For such a PR, when M has one parent (a squash, rebase or linear fast-forward "
+            "landing): `M~<count>`",
+            "when that commit exists and is usable, else B if it is usable.",
+            'or says "pre-change baseline unknown".',
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, section)
+        self.assertLess(
+            self.skill.index("## Project rules"), self.skill.index("## Pre-change baseline")
+        )
+        self.assertIn(
+            "in accept also at the pre-change baseline (without one, accept runs no rule command),",
+            self.skill,
+        )
+        self.assertNotIn("channel baseline when it is known", self.skill)
+        self.assertIn(
+            "For a plan SHA, `isolated: yes` never counts. When the pre-change baseline is "
+            "unknown, neither counts.",
+            self.skill,
+        )
+        self.assertIn(
+            "and it counts under the same first-parent rule as `version` (next bullet). ",
+            self.skill,
+        )
+        for stale in (
+            "whitespace-stripped",
+            "the first parent of the merge point",
+            "a rebase or fast-forward landing",
+            "fallback included",
+        ):
+            with self.subTest(stale=stale):
+                self.assertNotIn(stale, self.skill)
+
+    def test_rule_edits_are_diffed_from_the_baseline(self) -> None:
+        self.assertIn(
+            "The change under test is `git diff <pre-change baseline> <sha>` over those rule "
+            "files;",
+            self.skill,
+        )
+        self.assertIn(
+            "With no pre-change baseline nothing runs (see Pre-change baseline).",
+            self.skill,
+        )
+        self.assertIn(
+            "In `accept`, an unknown pre-change baseline makes the app NOT RUN; check this first "
+            "too.",
+            self.skill,
+        )
+        self.assertIn(
+            "First find the pre-change baseline (SKILL.md, Pre-change baseline). When it is "
+            "unknown, create no worktree and start nothing:",
+            self.acceptance,
+        )
+        for sentence in (
+            "where one counts, the value declared at the baseline is the one used",
+            "When it is unknown, nothing runs (see Pre-change baseline).",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, self.skill)
+        self.assertIn(
+            'create no worktree and start nothing: every criterion is NOT RUN ("pre-change '
+            'baseline unknown") and the verdict is INCONCLUSIVE.',
+            self.acceptance,
+        )
+        self.assertIn(
+            "without one `accept` runs nothing and is INCONCLUSIVE",
+            flat(README.read_text(encoding="utf-8")),
+        )
+        self.assertLess(
+            self.acceptance.find("First find the pre-change baseline"),
+            self.acceptance.find("Create a disposable detached worktree"),
+        )
+        self.assertIn(
+            "ask the user for the PR that landed the change (a non-interactive run stops); a bare "
+            "SHA has no pre-change baseline, so a run on one is INCONCLUSIVE.",
+            self.acceptance,
+        )
+
+    def test_plan_sha_maps_through_side_branches(self) -> None:
+        self.assertIn(
+            "`git rev-list --reverse --first-parent <sha>..<upstream>/<main> | while read c; do "
+            'git merge-base --is-ancestor <sha> "$c"; r=$?; if [ "$r" = 0 ]; then echo "$c"; '
+            'break; elif [ "$r" != 1 ]; then echo error; break; fi; done`',
+            self.acceptance,
+        )
+        self.assertNotIn("the last line of `git rev-list --first-parent --ancestry-path", self.acceptance)
+        self.assertIn(
+            "SKILL.md's Pre-change baseline section derives a plan's baseline from its `Planned at` commit.",
+            self.acceptance,
+        )
+        self.assertIn(
+            "take its `commits` and `commit_messages` from that output:", self.acceptance
+        )
+
+    def test_attribution_compares_first_lines_on_one_parent_landings(self) -> None:
+        for sentence in (
+            "- that `merge_commit` has one parent (a rebase or linear fast-forward landing:",
+            "a fast-forward of a PR whose tip is a merge commit has two parents, so its earlier commits "
+            "are reported as bare commits);",
+            "matches, in order, the last entries of its `commit_messages`, comparing first "
+            "lines: the first line of `git log -1 --format=%B <commit>` against the first line "
+            "of the entry,",
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertIn(sentence, self.post_merge)
+        self.assertNotIn("compared after stripping whitespace", self.post_merge)
+        readme = flat(README.read_text(encoding="utf-8"))
+        self.assertIn("`accept` needs each at the commit before the change", readme)
+
     def test_release_readiness_eval_fires_qa(self) -> None:
         case = yaml.safe_load(READINESS_EVAL.read_text(encoding="utf-8"))
         graders = {grader["name"]: grader for grader in case["graders"]}

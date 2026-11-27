@@ -969,6 +969,97 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual(len(data["commit_messages"]), 53)
         self.assertEqual(forge.PR_COMMIT_LIMIT, 100)
 
+    def test_pr_view_gitea_commits_survive_a_server_page_cap(self):
+        commits = [
+            {"sha": f"sha{i}", "commit": {"message": f"msg {i}"}} for i in range(53)
+        ]
+
+        def http(method, url, body):
+            if "/pulls/6/commits" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                page = int(query.get("page", ["1"])[0])
+                size = min(int(query.get("limit", ["30"])[0]), 20)
+                return commits[(page - 1) * size : page * size]
+            if url.endswith("/pulls/6"):
+                return {
+                    "number": 6,
+                    "title": "Change",
+                    "body": "",
+                    "state": "open",
+                    "merged": False,
+                    "html_url": "https://git.company.tld/acme/widgets/pulls/6",
+                    "base": {"ref": "main"},
+                    "head": {"ref": "feature", "sha": "sha0"},
+                    "user": {"login": "dev"},
+                }
+            raise AssertionError(f"unexpected {method} {url}")
+
+        result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        data = self.json(result)
+        self.assertEqual(len(data["commits"]), 53)
+        self.assertEqual(
+            [item["sha"] for item in data["commit_messages"]], [f"sha{i}" for i in range(53)]
+        )
+
+    def test_pr_view_gitea_commits_fail_on_an_error_mid_list(self):
+        commits = [
+            {"sha": f"sha{i}", "commit": {"message": f"msg {i}"}} for i in range(53)
+        ]
+
+        def http(method, url, body):
+            if "/pulls/6/commits" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                page = int(query.get("page", ["1"])[0])
+                size = min(int(query.get("limit", ["30"])[0]), 20)
+                if page == 2:
+                    return ({"message": "server error"}, 500)
+                return commits[(page - 1) * size : page * size]
+            if url.endswith("/pulls/6"):
+                return {
+                    "number": 6,
+                    "title": "Change",
+                    "body": "",
+                    "state": "open",
+                    "merged": False,
+                    "html_url": "https://git.company.tld/acme/widgets/pulls/6",
+                    "base": {"ref": "main"},
+                    "head": {"ref": "feature", "sha": "sha0"},
+                    "user": {"login": "dev"},
+                }
+            raise AssertionError(f"unexpected {method} {url}")
+
+        result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
+        self.assertNotEqual(result.code, 0)
+
+    def test_pr_view_gitea_commits_fail_when_the_server_ignores_page(self):
+        commits = [
+            {"sha": f"sha{i}", "commit": {"message": f"msg {i}"}} for i in range(53)
+        ]
+
+        def http(method, url, body):
+            if "/pulls/6/commits" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                page = int(query.get("page", ["1"])[0])
+                size = min(int(query.get("limit", ["30"])[0]), 50)
+                return commits[:size]
+            if url.endswith("/pulls/6"):
+                return {
+                    "number": 6,
+                    "title": "Change",
+                    "body": "",
+                    "state": "open",
+                    "merged": False,
+                    "html_url": "https://git.company.tld/acme/widgets/pulls/6",
+                    "base": {"ref": "main"},
+                    "head": {"ref": "feature", "sha": "sha0"},
+                    "user": {"login": "dev"},
+                }
+            raise AssertionError(f"unexpected {method} {url}")
+
+        result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
+        self.assertNotEqual(result.code, 0)
+
     def test_pr_view_github_splits_cross_repo_closing_issues(self):
         def ref(number, repo=None):
             item = {"number": number}
