@@ -234,14 +234,14 @@ merges.
 | Area | Claude Code | OpenCode | Codex | Forgejo/Gitea |
 |---|---|---|---|---|
 | `blueprint`, `clickhouse` | yes | yes | yes | yes |
-| `audit-codebase-security` | yes | yes | yes | yes |
-| `review` local scopes | yes | yes | yes | yes |
+| `audit-codebase-security` | yes | yes (install `_shared`) | yes (install `_shared`) | yes |
+| `review` local scopes | yes | yes (install `_shared`) | yes (install `_shared`) | yes |
 | `review` PR reads, `reconcile-plans` PR fallback | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`) | yes (`forge.py`) |
 | `file-issue`, `resolve-issue`, `review --comment`, `improve --issues` | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`) | yes (`forge.py`; token) |
 | Plan workflows | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`) | yes (`forge.py`) |
 | `qa` | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`; needs network) | yes (`forge.py`) |
 
-The forge adapter and the harness contract live in `coding/skills/_shared/`.
+The forge adapter, the harness contract and the result contract live in `coding/skills/_shared/`. Every coding skill's report carries the result block that `result-contract.md` defines, placed as its rule 1 says, for scripts and other drivers to read. For `qa`, drivers also check that the block agrees with the QA-VERDICT line.
 `review` PR reads and the `reconcile-plans` PR fallback run through the adapter: `gh` on GitHub, the
 REST API on Forgejo/Gitea. On Forgejo/Gitea the reconcile fallback can confirm a merge but never proves
 its absence: an empty list there leaves the plan unverified. On OpenCode and Codex they also need `_shared` installed beside the skills,
@@ -334,14 +334,14 @@ done
 The block is idempotent and runs in a subshell, so an `exit 1` cannot close your terminal.
 
 - `-sfn` replaces an existing link, and the loop aborts if a folder has no `SKILL.md`.
-- `coding/skills/_shared` (the forge adapter and harness contract) is not a skill. It is
+- `coding/skills/_shared` (the forge adapter, harness contract and result contract) is not a skill. It is
   linked after the loop as `$DEST/_shared`, because coding skills resolve
-  `../_shared/forge.py`. The block refuses to replace a `$DEST/_shared` that is not a link;
+  `../_shared/forge.py` and `../_shared/result-contract.md`. The block refuses to replace a `$DEST/_shared` that is not a link;
   if that name collides with another collection's `_shared`, use a separate `DEST`.
 - For a project-local install, set `DEST="$PWD/.opencode/skills"`; the same `mkdir -p`,
   `ln -sfn` and `test -r` checks apply.
-- The `coding` skills use `../improve/references` and `../_shared/forge.py`. Symlinking
-  every coding sibling and `_shared` (as above) preserves both; a flat copy of one folder
+- The `coding` skills use `../improve/references`, `../_shared/forge.py` and `../_shared/result-contract.md`. Symlinking
+  every coding sibling and `_shared` (as above) preserves them; a flat copy of one folder
   breaks them. Without symlinks (for example on Windows), copy the whole `coding/skills`
   tree, including `_shared`, so `_shared` sits beside the skills.
 

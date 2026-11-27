@@ -19,8 +19,8 @@ PLAYBOOK = CODING / "review" / "references" / "playbook.md"
 
 ROWS = [
     ("`blueprint`, `clickhouse`", ["yes", "yes", "yes", "yes"]),
-    ("`audit-codebase-security`", ["yes", "yes", "yes", "yes"]),
-    ("`review` local scopes", ["yes", "yes", "yes", "yes"]),
+    ("`audit-codebase-security`", ["yes", "yes (install `_shared`)", "yes (install `_shared`)", "yes"]),
+    ("`review` local scopes", ["yes", "yes (install `_shared`)", "yes (install `_shared`)", "yes"]),
     (
         "`review` PR reads, `reconcile-plans` PR fallback",
         ["yes", "yes (`forge.py`; install `_shared`)", "yes (`forge.py`; install `_shared`)", "yes (`forge.py`)"],
@@ -506,7 +506,7 @@ class CompatibilityDocsTest(unittest.TestCase):
         shared = sorted(
             path.name for path in (CODING / "_shared").iterdir() if path.is_file()
         )
-        self.assertEqual(shared, ["forge.py", "harness.md"])
+        self.assertEqual(shared, ["forge.py", "harness.md", "result-contract.md"])
 
 
 if __name__ == "__main__":
