@@ -190,14 +190,18 @@ flowchart TD
   main flaky", "is main ready to release", "check release readiness".
   `coding/skills/qa/examples/playwright/` is a working sample channel. Copy it to `qa/` in the
   project, merge it to the default branch before the change you want to test, and declare
-  `- channel-web: npx playwright test -c qa/playwright.config.ts` and
+  `- channel-web: ./node_modules/.bin/playwright test -c qa/playwright.config.ts` and
   `- channel-web-doc: qa/channel.md`. `channel.spec.ts` reads the steps from `QA_STEPS`, refuses
   a `goto` to any origin other than the loopback `QA_URL`, fails the run when a step ends on
-  another origin, and prints one JSON line of observations per
+  another origin, fails the run when the page requests any other origin over HTTP (a CDN or
+  another loopback port included) or opens a second page, and prints one JSON line of observations per
   step; `channel.md` lists its actions and marks the read-only ones. Its config has no
   `webServer` and no retries, so it drives only the app the skill started and never repeats a
-  state change. The project needs `@playwright/test` as a dependency and its `setup` must
-  install the browser (`npx playwright install chromium`).
+  state change; it limits each criterion to 5 minutes. The project needs `@playwright/test` in
+  its lockfile (the channel runs `./node_modules/.bin/playwright`, never a downloaded copy), and
+  its `setup` must install the dependencies at the repository root and then the browser
+  (`./node_modules/.bin/playwright install chromium`); with pnpm workspaces or Yarn Plug'n'Play,
+  adjust both commands.
 
 ### ClickHouse
 

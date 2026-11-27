@@ -47,6 +47,37 @@ function observe(step: number, action: string, observed: Record<string, unknown>
 test('qa channel', async ({ page }) => {
   const base = baseUrl();
   const file = stepFile();
+  // Requests to any other origin are aborted and fail the step: a page missing a CDN asset
+  // must give NOT RUN, never observations of a broken page.
+  const blocked = new Set<string>();
+  await page.context().route('**/*', (route) => {
+    const origin = new URL(route.request().url()).origin;
+    if (origin === base.origin) return route.continue();
+    blocked.add(origin);
+    return route.abort();
+  });
+  // Later hops of a redirect bypass the route; the request event still sees them.
+  page.context().on('request', (request) => {
+    const target = new URL(request.url());
+    if (/^https?:$/.test(target.protocol) && target.origin !== base.origin) blocked.add(target.origin);
+  });
+  // WebSockets bypass both; a socket to another host is seen and reported.
+  page.on('websocket', (ws) => {
+    const target = new URL(ws.url());
+    if (target.host !== base.host) blocked.add(target.origin);
+  });
+  let opened = 0;
+  page.context().on('page', () => {
+    opened += 1;
+  });
+  const guard = () => {
+    if (blocked.size > 0) {
+      throw new Error(`step requested other origins: ${Array.from(blocked).join(', ')}`);
+    }
+    if (opened > 0) {
+      throw new Error('a step opened another page');
+    }
+  };
 
   for (const [i, { action, args = {} }] of file.steps.entries()) {
     switch (action) {
@@ -121,5 +152,9 @@ test('qa channel', async ({ page }) => {
     if (current !== 'about:blank' && new URL(current).origin !== base.origin) {
       throw new Error(`page left the app: ${new URL(current).origin}`);
     }
+    guard();
   }
+  // A popup or request that the last step started may arrive after its check.
+  await page.waitForTimeout(1_000);
+  guard();
 });

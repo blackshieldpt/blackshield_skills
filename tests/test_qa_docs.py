@@ -595,7 +595,7 @@ class QaSkillTest(unittest.TestCase):
         spec = (sample / "channel.spec.ts").read_text(encoding="utf-8")
         doc = flat((sample / "channel.md").read_text(encoding="utf-8"))
         readme = flat(README.read_text(encoding="utf-8"))
-        command = "npx playwright test -c qa/playwright.config.ts"
+        command = "./node_modules/.bin/playwright test -c qa/playwright.config.ts"
         self.assertIn(f"`- channel-web: {command}`", self.skill)
         self.assertIn(f"`- channel-web: {command}`", readme)
         self.assertIn("case 'wait': {", spec)
@@ -613,7 +613,11 @@ class QaSkillTest(unittest.TestCase):
             "a step ends on another origin,",
             readme,
         )
-        self.assertIn("The project needs `@playwright/test` as a dependency", readme)
+        self.assertIn(
+            "The project needs `@playwright/test` in its lockfile (the channel runs "
+            "`./node_modules/.bin/playwright`, never a downloaded copy)",
+            readme,
+        )
 
     def test_main_resolves_since_ref_before_setup(self) -> None:
         sentence = (
