@@ -155,6 +155,17 @@ class ReleaseHygieneTests(unittest.TestCase):
             f"no CI step runs the audit script tests: {commands}",
         )
 
+    def test_ci_workflow_runs_factory_tests(self) -> None:
+        commands = workflow_runs()
+        self.assertTrue(
+            any(
+                "python3 -m unittest discover -s "
+                "coding/skills/factory/scripts" in command
+                for command in commands
+            ),
+            f"no CI step runs the factory engine tests: {commands}",
+        )
+
     def test_dead_openai_manifest_is_gone(self) -> None:
         self.assertFalse(
             OPENAI_MANIFEST.exists(),
@@ -236,7 +247,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         coding_manifest = json.loads(read(PLUGIN_MANIFESTS["coding"]))
         self.assertEqual(
             coding_manifest["version"],
-            "0.27.1",
+            "0.28.0",
             "coding plugin version changed; update the release with the tests",
         )
         review = REPO_ROOT / "coding" / "skills" / "review" / "SKILL.md"
@@ -286,6 +297,12 @@ class ReleaseHygieneTests(unittest.TestCase):
             frontmatter(verify_formal).get("version"),
             "0.1.1",
             "verify-formal version changed; update the release with the tests",
+        )
+        factory = REPO_ROOT / "coding" / "skills" / "factory" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(factory).get("version"),
+            "0.1.0",
+            "factory version changed; update the release with the tests",
         )
 
     def test_marketplace_descriptions_match_manifests(self) -> None:

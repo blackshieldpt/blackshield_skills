@@ -41,6 +41,7 @@ ROWS = [
         "`verify-formal`",
         ["yes", "yes (install `_shared`)", "yes (install `_shared`; needs network and a writable cache, or `TLA2TOOLS_JAR`)", "yes"],
     ),
+    ("`factory`", ["yes", "yes (`forge.py`; install `_shared`; `tick` needs the `claude` command)", "yes (`forge.py`; install `_shared`; `tick` needs the `claude` command)", "yes (`forge.py`; token)"]),
 ]
 
 

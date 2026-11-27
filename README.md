@@ -8,7 +8,7 @@ and can also be installed as plain Agent Skills in OpenCode and Codex.
 | Plugin | Path | Skills |
 |---|---|---|
 | [Blueprint](#blueprint) | `blueprint/` | `blueprint` |
-| [Coding](#coding) | `coding/` | `resolve-issue`, `file-issue`, `review`, `audit-codebase-security`, `improve`, `review-plan`, `execute-plan`, `reconcile-plans`, `qa`, `verify-formal` |
+| [Coding](#coding) | `coding/` | `resolve-issue`, `file-issue`, `review`, `audit-codebase-security`, `improve`, `review-plan`, `execute-plan`, `reconcile-plans`, `qa`, `verify-formal`, `factory` |
 | [ClickHouse](#clickhouse) | `clickhouse/` | `clickhouse` |
 
 ### Blueprint
@@ -227,6 +227,25 @@ flowchart TD
   badly", "prove this invariant holds", "write a TLA+ model of X", "fuzz this Go function for every
   input", "is this worth formal verification", "which code here needs a model check".
 
+#### Factory
+
+- **`factory`** takes labelled issues and plans through the other coding skills one step per tick, in a
+  repository whose `CLAUDE.md` or `AGENTS.md` has a `## Factory` section (format in
+  `coding/skills/_shared/factory-policy.md`). `tick` runs at most one step of one item: it advances an
+  item in a working state, merges an issue's pull request when the policy allows it, or starts the oldest
+  new item within the day's budget. `triage <N>` shows whether an item would get a proving step (in this
+  version never) and `status` lists every factory item; both only read. A deterministic engine decides,
+  only from labels on the item's issue, the policy at upstream main and each step's result block, never
+  from issue or pull request text. It runs in a clone set up with `git config factory.workspace true`.
+  Each step runs as its own `claude -p` process in a separate worktree, without the merge credential.
+  Only issue items are merged unattended, by the engine itself at the head it classified, when a `live`
+  policy grants it and the pull request's checks pass, using `FACTORY_MERGE_TOKEN`; the repository must
+  restrict merges into its default branch to that credential's identity. Anything the engine cannot move
+  on is labelled `factory:needs-human` and assigned to the policy's maintainers. Deploys and proving
+  steps are not part of it. The states and labels are in `coding/skills/factory/references/states.md`.
+  *Triggers:* "run the factory tick", "advance the software factory", "show the factory status", "what
+  is the factory working on", "would the factory prove issue N first".
+
 ### ClickHouse
 
 Practices, tunables and gotchas for designing, querying and operating ClickHouse.
@@ -265,6 +284,7 @@ merges.
 | Plan workflows | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`) | yes (`forge.py`) |
 | `qa` | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`; needs network) | yes (`forge.py`) |
 | `verify-formal` | yes | yes (install `_shared`) | yes (install `_shared`; needs network and a writable cache, or `TLA2TOOLS_JAR`) | yes |
+| `factory` | yes | yes (`forge.py`; install `_shared`; `tick` needs the `claude` command) | yes (`forge.py`; install `_shared`; `tick` needs the `claude` command) | yes (`forge.py`; token) |
 
 The forge adapter, the harness contract, the result contract and the factory policy parser (`factory_policy.py`, documented in `factory-policy.md`) live in `coding/skills/_shared/`. Every coding skill's report carries the result block that `result-contract.md` defines, placed as its rule 1 says, for scripts and other drivers to read. For `qa`, drivers also check that the block agrees with the QA-VERDICT line.
 `review` PR reads and the `reconcile-plans` PR fallback run through the adapter: `gh` on GitHub, the
