@@ -10,6 +10,7 @@ Errors go to stderr with a non-zero exit status:
     3 authentication/authorization
     4 not found
     5 conflict
+    6 too many (an issue's label events past the adapter's cap)
 
 Configuration:
 
@@ -45,12 +46,22 @@ EXIT_USAGE = 2
 EXIT_AUTH = 3
 EXIT_NOT_FOUND = 4
 EXIT_CONFLICT = 5
+EXIT_TOO_MANY = 6
 
 DEFAULT_LIMIT = 50
 DEFAULT_TIMEOUT = 30
 PR_HEAD_SCAN_LIMIT = 1000
 PR_COMMIT_LIMIT = 100  # gh pr view returns at most 100 commits; cap Gitea/Forgejo the same
 PR_REVIEW_LIMIT = 200
+EVENTS_LIMIT = 1000  # an issue's label events; more fails rather than dropping the newest
+EVENTS_PAGE = 100
+EVENTS_SCAN = 20000  # all timeline entries read on Gitea/Forgejo, comments included, so paging always ends
+GH_EVENTS_QUERY = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    timelineItems(first: 100, after: $after, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
+      pageInfo { hasNextPage endCursor }
+      nodes { __typename ... on LabeledEvent { createdAt actor { login } label { id name } }
+              ... on UnlabeledEvent { createdAt actor { login } label { id name } } } } } } }"""
 MERGE_SHA_ATTEMPTS = 3
 MERGE_SHA_DELAY = 0.5
 SERVER_FORGE_TYPES = ("github", "gitea", "forgejo")
@@ -805,6 +816,46 @@ def _gh_issue_close(ctx: Context, number: int, comment: Optional[str]) -> dict[s
     return _gh_issue_view(ctx, number, with_comments=False)
 
 
+def _label_event(event: str, label: Any, actor: Any, created_at: Any) -> dict[str, Any]:
+    return {
+        "event": event,
+        "label": (label or {}).get("name") or "",
+        "label_id": str((label or {}).get("id") or ""),
+        "actor": (actor or {}).get("login") or "",
+        "created_at": created_at or "",
+    }
+
+
+def _gh_issue_events(ctx: Context, number: int) -> list[dict[str, Any]]:
+    """The issue's label events, oldest first, from the GraphQL timeline, which (unlike the REST
+    events list) names each event's label by its node id, the id `label list` prints."""
+    owner, name = ctx.slug.split("/", 1)
+    events: list[dict[str, Any]] = []
+    after: list[str] = []
+    for _page in range(EVENTS_LIMIT // EVENTS_PAGE + 1):
+        data = _gh_json(
+            ["api", "graphql"] + _gh_api_host(ctx)
+            + ["-f", f"query={GH_EVENTS_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+               "-F", f"number={number}"] + after
+        )
+        items = ((((data or {}).get("data") or {}).get("repository") or {}).get("issue") or {}).get("timelineItems")
+        if not isinstance(items, dict) or not isinstance(items.get("nodes"), list):
+            raise ForgeError(EXIT_FAILED, f"gh returned no timeline for issue {number}")
+        events += [
+            _label_event("labeled" if e.get("__typename") == "LabeledEvent" else "unlabeled",
+                         e.get("label"), e.get("actor"), e.get("createdAt"))
+            for e in items["nodes"]
+            if isinstance(e, dict) and e.get("__typename") in ("LabeledEvent", "UnlabeledEvent")
+        ]
+        if len(events) > EVENTS_LIMIT:
+            raise ForgeError(EXIT_TOO_MANY, f"issue {number} has more than {EVENTS_LIMIT} label events")
+        page = items.get("pageInfo") or {}
+        if not page.get("hasNextPage"):
+            return events
+        after = ["-f", f"after={page.get('endCursor') or ''}"]
+    raise ForgeError(EXIT_TOO_MANY, f"issue {number} has more than {EVENTS_LIMIT} label events")
+
+
 def _gh_pr_list(ctx: Context, head: Optional[str], state: str, limit: int) -> list[dict[str, Any]]:
     args = ["pr", "list"] + _gh_selector(ctx) + [
         "--state",
@@ -929,10 +980,10 @@ def _gh_label_list(ctx: Context, limit: int) -> list[dict[str, Any]]:
             "--limit",
             str(limit),
             "--json",
-            "name,description,color",
+            "name,description,color,id",
         ]
     )
-    return [_norm_label_gh(item) for item in data]
+    return [{**_norm_label_gh(item), "id": str(item.get("id") or "")} for item in data]
 
 
 def _gh_label_create(
@@ -1182,6 +1233,29 @@ def _gitea_issue_close(
     return _norm_issue_gitea(data)
 
 
+def _gitea_issue_events(ctx: Context, number: int) -> list[dict[str, Any]]:
+    """The issue's label events, oldest first, from its timeline (a label comment's body is
+    "1" when the label was added and empty when it was removed)."""
+    items = _paginate(
+        ctx, _repo_path(ctx, f"/issues/{number}/timeline"), {}, EVENTS_SCAN + 1, until_empty=True
+    )
+    if len(items) > EVENTS_SCAN:
+        raise ForgeError(EXIT_TOO_MANY, f"issue {number} has more than {EVENTS_SCAN} events")
+    events = [
+        _label_event(
+            "labeled" if item.get("body") == "1" else "unlabeled",
+            item.get("label"),
+            item.get("user"),
+            item.get("created_at"),
+        )
+        for item in items
+        if isinstance(item, dict) and item.get("type") == "label"
+    ]
+    if len(events) > EVENTS_LIMIT:
+        raise ForgeError(EXIT_TOO_MANY, f"issue {number} has more than {EVENTS_LIMIT} label events")
+    return events
+
+
 def _gitea_pr_list(
     ctx: Context, head: Optional[str], state: str, limit: int
 ) -> list[dict[str, Any]]:
@@ -1352,7 +1426,7 @@ def _gitea_pr_merge(
 
 
 def _gitea_label_list(ctx: Context, limit: int) -> list[dict[str, Any]]:
-    return [_norm_label(item) for item in _gitea_labels(ctx, limit)]
+    return [{**_norm_label(item), "id": str(item.get("id") or "")} for item in _gitea_labels(ctx, limit)]
 
 
 def _gitea_label_create(
@@ -1486,6 +1560,12 @@ def cmd_issue_close(ctx: Context, args: argparse.Namespace) -> Any:
     if ctx.forge == "github":
         return _gh_issue_close(ctx, args.number, comment)
     return _gitea_issue_close(ctx, args.number, comment)
+
+
+def cmd_issue_events(ctx: Context, args: argparse.Namespace) -> Any:
+    if ctx.forge == "github":
+        return _gh_issue_events(ctx, args.number)
+    return _gitea_issue_events(ctx, args.number)
 
 
 def cmd_pr_list(ctx: Context, args: argparse.Namespace) -> Any:
@@ -1658,6 +1738,10 @@ def build_parser() -> argparse.ArgumentParser:
     issue_close.add_argument("number", type=int)
     issue_close.add_argument("--comment-file", default=None)
 
+    issue_events = issue_sub.add_parser("events")
+    _add_repo(issue_events)
+    issue_events.add_argument("number", type=int)
+
     pr = sub.add_parser("pr", help="pull request commands")
     pr_sub = pr.add_subparsers(dest="pr_command", required=True)
 
@@ -1750,6 +1834,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
             "comment": cmd_issue_comment,
             "edit": cmd_issue_edit,
             "close": cmd_issue_close,
+            "events": cmd_issue_events,
         }[args.issue_command]
         return handler(ctx, args)
 

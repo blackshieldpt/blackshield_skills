@@ -1630,6 +1630,7 @@ class ForgeAdapterTest(unittest.TestCase):
             if method == "GET" and url.split("?")[0].endswith("/labels"):
                 return [
                     {
+                        "id": 3,
                         "name": "bug",
                         "description": "broken",
                         "color": "#d73a4a",
@@ -1647,7 +1648,7 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual(listed.code, 0, listed.err)
         self.assertEqual(
             self.json(listed),
-            [{"name": "bug", "description": "broken", "color": "d73a4a"}],
+            [{"name": "bug", "description": "broken", "color": "d73a4a", "id": "3"}],
         )
 
         created = self.invoke(
@@ -1704,7 +1705,7 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual(posted, [])
         self.assertEqual(
             self.json(result),
-            {"name": "bug", "description": "broken", "color": "d73a4a"},
+            {"name": "bug", "description": "broken", "color": "d73a4a", "id": ""},
         )
 
     # -- errors ----------------------------------------------------------
@@ -1731,6 +1732,113 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual([c for c in calls if c[0] == "DELETE"], [("DELETE", "https://git.company.tld/api/v1/repos/acme/widgets/labels/12")])
         unauthenticated = self.invoke(["label", "delete", "factory:day:2026-11-01"], env=GITEA_ENV, http=http)
         self.assertEqual(unauthenticated.code, 3)
+
+    def test_issue_events_github(self):
+        def node(kind, label, login, at):
+            return {"__typename": kind, "createdAt": at, "actor": {"login": login}, "label": label}
+
+        page_one = [node("LabeledEvent", {"id": f"LA_{i}", "name": f"l{i}"}, "octo", "2026-11-27T10:00:00Z")
+                    for i in range(99)] + [{"__typename": "AssignedEvent"}]
+        page_two = [node("UnlabeledEvent", {"id": "LA_nh", "name": "factory:needs-human"}, "mallory",
+                         "2026-11-27T11:00:00Z")]
+        calls = []
+
+        def gh(cmd):
+            calls.append(cmd)
+            self.assertEqual(cmd[:3], ["gh", "api", "graphql"])
+            self.assertIn("itemTypes: [LABELED_EVENT, UNLABELED_EVENT]", cmd[4])
+            self.assertIn("owner=acme", cmd)
+            self.assertIn("name=widgets", cmd)
+            self.assertIn("number=7", cmd)
+            second = "after=c1" in cmd
+            return {"data": {"repository": {"issue": {"timelineItems": {
+                "pageInfo": {"hasNextPage": not second, "endCursor": "c1"},
+                "nodes": page_two if second else page_one}}}}}
+
+        result = self.invoke(["issue", "events", "7"], gh=gh)
+        self.assertEqual(result.code, 0, result.err)
+        data = self.json(result)
+        self.assertEqual(len(result.gh), 2)
+        self.assertNotIn("after=c1", calls[0])
+        self.assertEqual(len(data), 100)
+        self.assertEqual(data[0], {"event": "labeled", "label": "l0", "label_id": "LA_0", "actor": "octo",
+                                   "created_at": "2026-11-27T10:00:00Z"})
+        self.assertEqual(data[-1], {"event": "unlabeled", "label": "factory:needs-human", "label_id": "LA_nh",
+                                    "actor": "mallory", "created_at": "2026-11-27T11:00:00Z"})
+
+        def pages(last, kind="LabeledEvent"):
+            def gh(cmd):
+                n = next((int(x[len("after=c"):]) for x in cmd if x.startswith("after=c")), 0) + 1
+                return {"data": {"repository": {"issue": {"timelineItems": {
+                    "pageInfo": {"hasNextPage": n < last, "endCursor": f"c{n}"},
+                    "nodes": [node(kind, {"id": "LA_x", "name": "x"}, "octo", "")] * 100}}}}}
+            return gh
+
+        result = self.invoke(["issue", "events", "7"], gh=pages(10))
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(len(self.json(result)), 1000)
+        result = self.invoke(["issue", "events", "7"], gh=pages(11))
+        self.assertEqual(result.code, 6)
+        result = self.invoke(["issue", "events", "7"], gh=pages(99, "AssignedEvent"))
+        self.assertEqual(result.code, 6)
+        self.assertEqual(len(result.gh), 11)
+        result = self.invoke(["issue", "events", "7"], gh=pages(12))
+        self.assertEqual(result.code, 6)
+        self.assertIn("more than 1000 label events", result.err)
+        self.assertEqual(len(result.gh), 11)
+        result = self.invoke(["issue", "events", "7"], gh=lambda cmd: {"data": {"repository": {"issue": None}}})
+        self.assertEqual(result.code, 1)
+        self.assertIn("no timeline for issue 7", result.err)
+
+        def labels(cmd):
+            self.assertEqual(cmd[:3], ["gh", "label", "list"])
+            self.assertIn("name,description,color,id", cmd)
+            return [{"name": "factory:issue", "description": "", "color": "ededed", "id": "LA_kind"}]
+
+        listed = self.invoke(["label", "list"], gh=labels)
+        self.assertEqual(listed.code, 0, listed.err)
+        self.assertEqual(self.json(listed), [{"name": "factory:issue", "description": "", "color": "ededed",
+                                              "id": "LA_kind"}])
+
+    def test_issue_events_gitea(self):
+        timeline = [{"type": "comment", "body": "hello", "user": {"login": "octo"}, "created_at": "t0"}]
+        timeline += [{"type": "label", "body": "1", "label": {"id": 11, "name": "factory:issue"}, "user": {"login": "octo"},
+                      "created_at": f"t{i}"} for i in range(1, 60)]
+        timeline.append({"type": "label", "body": "", "label": {"id": 12, "name": "factory:needs-human"},
+                         "user": {"login": "mallory"}, "created_at": "t60"})
+
+        def http(method, url, body):
+            self.assertEqual(method, "GET")
+            self.assertIn("/api/v1/repos/acme/widgets/issues/7/timeline", url)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            page, size = int(query["page"][0]), int(query["limit"][0])
+            return timeline[(page - 1) * size: page * size]
+
+        result = self.invoke(["issue", "events", "7"], env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        data = self.json(result)
+        self.assertEqual(len(data), 60)
+        self.assertEqual(data[0], {"event": "labeled", "label": "factory:issue", "label_id": "11", "actor": "octo",
+                                   "created_at": "t1"})
+        self.assertEqual(data[-1], {"event": "unlabeled", "label": "factory:needs-human", "label_id": "12",
+                                    "actor": "mallory", "created_at": "t60"})
+        timeline = [{"type": "label", "body": "1", "label": {"name": "x"}, "user": {"login": "octo"},
+                     "created_at": f"t{i}"} for i in range(1001)]
+        result = self.invoke(["issue", "events", "7"], env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 6)
+        self.assertIn("more than 1000 label events", result.err)
+        timeline = [{"type": "comment", "body": "spam", "user": {"login": "mallory"}, "created_at": f"c{i}"}
+                    for i in range(5000)]
+        timeline.append({"type": "label", "body": "", "label": {"name": "factory:needs-human"},
+                         "user": {"login": "octo"}, "created_at": "t"})
+        result = self.invoke(["issue", "events", "7"], env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual([e["actor"] for e in self.json(result)], ["octo"])
+        timeline = [{"type": "comment", "body": "spam", "user": {"login": "mallory"}, "created_at": f"c{i}"}
+                    for i in range(20001)]
+        result = self.invoke(["issue", "events", "7"], env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 6)
+        self.assertIn("more than 20000 events", result.err)
 
     def test_issue_list_label_filter(self):
         def gh(cmd):
