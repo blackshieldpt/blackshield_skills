@@ -21,8 +21,8 @@ ALWAYS_PROTECTED = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS*.md", "CODEOWNERS", 
                     "**/.claude/**", "**/.agents/**", "**/.opencode/**", "**/.codex/**", ".github/**",
                     ".forgejo/**", ".gitea/**", ".woodpecker/**", ".woodpecker.yml", ".woodpecker.yaml",
                     ".drone.yml", "verification/**", "verify_*_fuzz_test.go"]
-WHEN = {"item", "max-lines", "tested", "unprotected"}
-KEYS = ["enabled", "mode", "protected-paths", "class", "default", "caps",
+WHEN = {"item", "max-lines", "tested", "unprotected", "docs"}
+KEYS = ["enabled", "mode", "protected-paths", "docs-paths", "class", "default", "caps",
         "maintainers", "budget"]
 RULE_FILES = ["CLAUDE.md", "AGENTS.md"]
 LOGIN = re.compile(r"^@[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
@@ -87,6 +87,16 @@ def protected(path: str, patterns: list[str]) -> bool:
     return any(glob_regex(p).match(path) for p in patterns)
 
 
+def docs_only(policy: dict, paths: list[str]) -> bool:
+    """True when paths is not empty and each one matches docs-paths and neither
+    protected-paths nor the always-protected paths: a path in both lists is not docs."""
+    guarded = policy.get("protected", []) + ALWAYS_PROTECTED
+    # a docs pattern names files: unlike protected(), it does not also match everything under a directory of that name
+    docs = [re.compile(glob_regex(d).pattern[:-len("(?:/.*)?$")] + "$", re.IGNORECASE | re.DOTALL)
+            for d in policy.get("docs", [])]
+    return bool(paths) and all(any(d.match(p) for d in docs) and not protected(p, guarded) for p in paths)
+
+
 def parse_conditions(text: str, where: str) -> dict:
     cond: dict = {}
     for part in text.split(", "):
@@ -95,7 +105,7 @@ def parse_conditions(text: str, where: str) -> dict:
             cond["item"] = words[1]
         elif len(words) == 2 and words[0] == "max-lines" and re.fullmatch(r"[0-9]+", words[1]) and "max-lines" not in cond:
             cond["max-lines"] = int(words[1])
-        elif part in ("tested", "unprotected") and part not in cond:
+        elif part in ("tested", "unprotected", "docs") and part not in cond:
             cond[part] = True
         else:
             raise PolicyError(f"{where}: unknown or repeated condition {part!r}")
@@ -108,7 +118,7 @@ def parse(text: str) -> dict:
     body = section(text)
     if body is None:
         return {"enabled": False, "reason": "no ## Factory section"}
-    policy: dict = {"enabled": None, "mode": "shadow", "protected": [], "classes": [],
+    policy: dict = {"enabled": None, "mode": "shadow", "protected": [], "docs": [], "classes": [],
                     "step-runs": 2, "maintainers": [], "items-per-day": 5,
                     "usd-per-step": 20.0}
     seen, class_lines = set(), {}
@@ -134,14 +144,14 @@ def parse(text: str) -> dict:
             if value not in ("shadow", "live"):
                 raise PolicyError(f"{where}: mode is shadow or live")
             policy["mode"] = value
-        elif key == "protected-paths":
+        elif key in ("protected-paths", "docs-paths"):
             pats = value.split(" ")
             for p in pats:
                 try:
                     glob_regex(p)
                 except ValueError:
                     raise PolicyError(f"{where}: bad path pattern {p!r}") from None
-            policy["protected"] = pats
+            policy["protected" if key == "protected-paths" else "docs"] = pats
         elif key == "class":
             if any(c["name"] == name for c in policy["classes"]):
                 raise PolicyError(f"{where}: class {name} repeated")
@@ -202,11 +212,11 @@ def check_inputs(policy: dict, facts: dict) -> None:
     for c in classes:
         when = c["when"]
         if not set(when) <= WHEN:
-            raise ValueError("a class condition is item, max-lines, tested or unprotected")
+            raise ValueError("a class condition is item, max-lines, tested, unprotected or docs")
         if "max-lines" in when and (type(when["max-lines"]) is not int or when["max-lines"] < 0):
             raise ValueError("max-lines is a non-negative integer")
-        if any(k in when and when[k] is not True for k in ("tested", "unprotected")):
-            raise ValueError("tested and unprotected are true when present")
+        if any(k in when and when[k] is not True for k in ("tested", "unprotected", "docs")):
+            raise ValueError("tested, unprotected and docs are true when present")
         if patterns and c["level"] != "pr" and not when.get("unprotected"):
             raise ValueError("a class above pr needs the unprotected condition when protected-paths is set")
     if facts.get("item") not in ITEMS:
@@ -236,6 +246,8 @@ def classify(policy: dict, facts: dict) -> dict:
         if w.get("tested") and not facts["tested"]:
             continue
         if w.get("unprotected") and not unprotected:
+            continue
+        if w.get("docs") and not docs_only(policy, paths):
             continue
         chosen = cls
         break

@@ -68,6 +68,62 @@ class FactoryPolicyTest(unittest.TestCase):
             self.assertTrue(fp.LOGIN.match(login), login)
         self.assertEqual(fp.parse(BASE.replace("@a", "@first.last @a_b"))["maintainers"], ["first.last", "a_b"])
 
+    def test_docs_paths(self):
+        try:
+            example = fp.parse(doc_example())
+        except fp.PolicyError as exc:
+            self.fail(f"the documented example does not parse: {exc}")
+        self.assertEqual(example.get("docs"), ["docs/*.md", "README.md", "CHANGELOG.md"])
+        self.assertEqual(fp.parse(BASE).get("docs"), [])
+        for line in ("- docs-paths: docs/", "- docs-paths: ../x", "- docs-paths: a.md\n- docs-paths: b.md"):
+            with self.subTest(line=line):
+                with self.assertRaises(fp.PolicyError):
+                    fp.parse(BASE + line + "\n")
+        policy = fp.parse(BASE + "- protected-paths: docs/security.md\n- docs-paths: docs/*.md README.md\n")
+        cases = [(["docs/a.md"], True), (["docs/a.md", "sub/README.md"], True), ([], False),
+                 (["docs/a.md", "src/a.go"], False), (["docs/security.md"], False), (["docs/sub/a.md"], False),
+                 (["docs/a.md/x.sh"], False)]
+        for paths, expected in cases:
+            with self.subTest(paths=paths):
+                self.assertEqual(fp.docs_only(policy, paths), expected)
+        wide = fp.parse(BASE + "- docs-paths: *.md\n")
+        for path, expected in (("notes.md", True), ("CLAUDE.md", False), (".github/a.md", False)):
+            with self.subTest(path=path):
+                self.assertEqual(fp.docs_only(wide, [path]), expected)
+        self.assertFalse(fp.docs_only(fp.parse("# none\n"), ["notes.md"]))
+
+    def test_docs_condition(self):
+        pilot = ("## Factory\n- enabled: yes\n- mode: shadow\n"
+                 "- protected-paths: token/** store/** auth*.go localauth/** *crypt* go.mod go.sum mfa/** webhook/** "
+                 "resettoken/** oidcmgr/** social/** model/** passkey*.go device_*.go oidc_state_store.go config.go "
+                 "*_test.go .golangci.yml Makefile examples/** duration/** internal/** plans/** docs/security.md "
+                 "docs/http-handlers.md *.go go.work*\n"
+                 "- docs-paths: docs/*.md README.md CHANGELOG.md LICENSE .gitignore\n"
+                 "- class fix-small: item issue, max-lines 150, tested, unprotected, docs -> merge\n"
+                 "- class fix: item issue -> pr\n- default: pr\n- caps: step-runs 2\n- maintainers: @a @b\n"
+                 "- budget: items-per-day 5, usd-per-step 20\n")
+        try:
+            policy = fp.parse(pilot)
+        except fp.PolicyError as exc:
+            self.fail(f"plan 041's week-1 policy does not parse: {exc}")
+        self.assertEqual((len(policy["protected"]), len(policy["docs"])), (28, 5))
+        self.assertEqual(policy["classes"][0]["when"],
+                         {"item": "issue", "max-lines": 150, "tested": True, "unprotected": True, "docs": True})
+        policy = fp.parse(live(pilot))
+        for paths, expected in ((["docs/tokens.md"], ("fix-small", "merge")), (["notes.txt"], ("fix", "pr")),
+                                (["docs/tokens.md", "notes.txt"], ("fix", "pr"))):
+            with self.subTest(paths=paths):
+                try:
+                    result = fp.classify(policy, dict(SMALL, paths=paths))
+                except ValueError as exc:
+                    self.fail(f"the docs condition is refused: {exc}")
+                self.assertEqual((result["class"], result["level"]), expected)
+        bad = dict(policy, classes=[{"name": "x", "when": {"item": "issue", "docs": "yes"}, "level": "pr"}])
+        with self.assertRaises(ValueError):
+            fp.classify(bad, SMALL)
+        with self.assertRaises(fp.PolicyError):
+            fp.parse(BASE + "- class x: item issue, docs, docs -> pr\n")
+
     def test_no_section_is_disabled(self):
         self.assertEqual(fp.parse("# Title\n## QA\n- suite: make test\n"),
                          {"enabled": False, "reason": "no ## Factory section"})
