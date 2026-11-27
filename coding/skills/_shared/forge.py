@@ -930,10 +930,15 @@ def _repo_path(ctx: Context, suffix: str = "") -> str:
 
 
 def _paginate(
-    ctx: Context, path: str, params: dict[str, Any], limit: int
+    ctx: Context,
+    path: str,
+    params: dict[str, Any],
+    limit: int,
+    until_empty: bool = False,
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     page_size = min(limit, DEFAULT_LIMIT)
+    full = page_size
     page = 1
     while len(items) < limit:
         query = dict(params)
@@ -942,8 +947,16 @@ def _paginate(
         batch = _http_json(ctx, "GET", path, params=query)
         if not isinstance(batch, list) or not batch:
             break
+        if items and batch == items[-len(batch) :]:
+            # The server ignores `page` and repeated the last page.
+            if until_empty and len(batch) == page_size:
+                raise ForgeError(EXIT_FAILED, f"{path}: the server ignores `page`; list incomplete")
+            break
         items.extend(batch)
-        if len(batch) < page_size:
+        if until_empty and page == 1:
+            # A server cap below `page_size` shortens every page; the first page shows the cap.
+            full = len(batch)
+        if len(batch) < full:
             break
         page += 1
     return items[:limit]
@@ -1178,7 +1191,9 @@ def _gitea_review_decision(reviews: Optional[list[dict[str, Any]]]) -> Optional[
 
 def _gitea_pr_view(ctx: Context, number: int, reviews: bool = False) -> dict[str, Any]:
     data = _http_json(ctx, "GET", _repo_path(ctx, f"/pulls/{number}"))
-    commits = _paginate(ctx, _repo_path(ctx, f"/pulls/{number}/commits"), {}, PR_COMMIT_LIMIT)
+    commits = _paginate(
+        ctx, _repo_path(ctx, f"/pulls/{number}/commits"), {}, PR_COMMIT_LIMIT, until_empty=True
+    )
     pr = _norm_pr_gitea(data, commits=commits)
     if reviews:
         pr["review_decision"] = _gitea_review_decision(_gitea_reviews(ctx, number))
