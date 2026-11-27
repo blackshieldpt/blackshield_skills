@@ -510,7 +510,10 @@ class CompatibilityDocsTest(unittest.TestCase):
         shared = sorted(
             path.name for path in (CODING / "_shared").iterdir() if path.is_file()
         )
-        self.assertEqual(shared, ["forge.py", "harness.md", "result-contract.md"])
+        self.assertEqual(
+            shared,
+            ["factory-policy.md", "factory_policy.py", "forge.py", "harness.md", "result-contract.md"],
+        )
 
 
 if __name__ == "__main__":

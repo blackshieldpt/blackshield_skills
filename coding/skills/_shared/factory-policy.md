@@ -1,0 +1,51 @@
+# Factory policy
+
+A repository opts in to the software factory (`coding:factory`) by adding a `## Factory` section to its `CLAUDE.md` or `AGENTS.md`. Without the section, or with `enabled: no`, the factory does nothing in that repository. When both files have the section, `CLAUDE.md` is used and the section in `AGENTS.md` is ignored; `parse --ref` names the file it read in its `source` key. `factory_policy.py` in this directory parses it; run `python3 -I <path>/factory_policy.py parse --file CLAUDE.md` to check a policy by hand.
+
+## Where it is read
+
+The factory reads the section only at `<upstream>/<main>` as fetched when its run starts, never from a pull request, a branch or the working copy. A change that touches `CLAUDE.md`, `CLAUDE.local.md`, any `AGENTS*.md` (such as `AGENTS.override.md`), `CODEOWNERS`, `.gitmodules`, `.gitattributes`, `.lfsconfig`, `.mcp.json`, `opencode.json`, `opencode.jsonc` or a `verify_*_fuzz_test.go` file in any directory, `**/.claude/**`, `**/.agents/**`, `**/.opencode/**`, `**/.codex/**`, `.github/**`, `.forgejo/**`, `.gitea/**`, `.woodpecker/**`, `.woodpecker.yml`, `.woodpecker.yaml`, `.drone.yml` or `verification/**` is always classified `pr`, whatever the policy says. So is a change that adds, removes or alters a submodule or a symbolic link. These paths are matched without regard to case. They cover the files this format knows to carry rules, hooks, CI and formal checks; they cannot cover what a repository wires up elsewhere. List in `protected-paths` every file the `## QA` commands run (the deploy steps above all), every file a rule file imports or links to, and give every class above `pr` the `unprotected` condition.
+
+## Example
+
+```
+## Factory
+- enabled: yes
+- mode: shadow
+- protected-paths: token/** store/** auth*.go localauth/** *crypt* go.mod
+- class fix-small: item issue, max-lines 150, tested, unprotected -> merge+staging
+- class fix: item issue -> pr
+- class plan: item plan -> pr
+- default: pr
+- caps: step-runs 2
+- maintainers: @octo-cat
+- budget: items-per-day 5, usd-per-step 20
+```
+
+## Lines
+
+Each line is `- <key>: <value>`, and only a line feed or a carriage return ends a line. A line the parser does not understand is an error that names the line, and the factory does nothing until it is fixed.
+
+- `enabled`: `yes` or `no`. Required.
+- `mode`: `shadow` (the default) or `live`. In `shadow` the factory treats every change as `pr` and records the level a `live` policy would have granted.
+- `protected-paths`: space-separated patterns. `**` matches across directories, `*` and `?` do not, and a pattern without a `/` matches the file name in any directory. A pattern also matches everything under a directory of that name, and matching ignores case. A pattern ending in `/` is an error; write `dir/**`. Protected paths take effect through the `unprotected` condition, so when `protected-paths` is set, a class whose level is above `pr` without `unprotected` is an error: it would let a change to a protected path be merged unattended. The always-protected paths above apply to every class.
+- `class <name>: <conditions> -> <level>`: conditions are comma-separated, from `item issue`, `item plan`, `item prove`, `max-lines <n>`, `tested`, `unprotected`; `item` is required. The level is `pr`, `merge` or `merge+staging`. Classes are tried in file order and the first whose conditions all hold wins.
+- `default: pr`: optional. A change that matches no class is always `pr`.
+- `caps: step-runs <1-5>`: how many times one step may run on an item without the item moving on before the factory asks a person. Default 2.
+- `maintainers`: one or more distinct `@logins` (letters, digits, `-`, `_` and `.`). Required when `enabled: yes`. Escalations are assigned to them and mention them.
+- `budget: items-per-day <1-100>, usd-per-step <amount>`: how many new items may start per UTC day, and the dollar ceiling passed to each step's run, above 0 and at most 500 with up to two decimals. Defaults 5 and 20.
+
+## Conditions
+
+- `item issue|plan|prove`: the work item's kind.
+- `max-lines <n>`: added plus deleted lines (lines, not bytes: one long line counts once) are at most `n`, and no changed file is binary.
+- `tested`: the change came from `resolve-issue`, which writes one regression test per claim, and its review was vetted.
+- `unprotected`: no changed path matches `protected-paths` or the always-protected paths. A renamed file counts under both its old and its new path.
+
+## Levels
+
+- `pr`: the factory opens or keeps the pull request; a person merges it.
+- `merge`: the factory merges it itself, at the head it classified, once its checks pass.
+- `merge+staging`: as `merge`, and the change may reach staging through the separate deploy routine once `qa gate` marks the release ready.
+
+Only issue items can be merged unattended in this version: plan items and prove deliveries are always `pr`.
