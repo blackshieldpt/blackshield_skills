@@ -242,8 +242,8 @@ class ResultContractTests(unittest.TestCase):
             holders[0],
         )
         self.assertIn(
-            "The QA-VERDICT line is the report's last non-empty line, and drivers read "
-            "only that line.",
+            "The QA-VERDICT line is the report's last non-empty line; drivers read it and the "
+            "result block printed just before it, which must agree (result-contract.md rule 3).",
             flat(section),
         )
         self.assertNotIn("the result block is the last", flat(text).lower())

@@ -144,11 +144,11 @@ flowchart TD
   running app which build it serves (not git). `isolated: yes` declares that the app touches no
   shared database, email or webhook, and state-changing requests need it. Neither counts when
   the change under test added it: `accept` needs each at the commit before the change (for a
-  plan, one derived from its planned-at commit; `isolated: yes` never counts for a plan), and without one
+  plan, one derived from its planned-at commit; `isolated: yes` never counts for a plan whose row names a SHA rather than a PR), and without one
   `accept` runs nothing and is INCONCLUSIVE; `main` needs the same `version` at its `<since-ref>`
   (under `gate`, the gate's). Every report ends with
-  one `QA-VERDICT: <mode> <verdict> <sha>` line. Drivers read only the last non-empty line and
-  treat as success only ACCEPT for `accept`, GREEN for `main`, and GO or DEPLOYED for `gate`
+  one `QA-VERDICT: <mode> <verdict> <sha>` line. Drivers read the last non-empty line and the result block
+  before it, which must agree, and treat as success only ACCEPT for `accept`, GREEN for `main`, and GO or DEPLOYED for `gate`
   (a `gate deploy` request succeeds only on DEPLOYED). Any line ending in `unvetted` is
   non-success, so `accept` never succeeds on a host without subagents; `main` and `gate` run no
   refuter. Without network (for example Codex's default sandbox)
@@ -179,7 +179,7 @@ flowchart TD
   its description never deploys. GO and DEPLOYED join the success set, and ROLLBACK-FAILED means a
   person must look. The adopter contract: the deploy names `staging-version`, `deploy-staging`,
   `health-check` (which verifies the SHA staging serves), `smoke-staging` and `rollback` (safe to
-  run after a partial deploy); deploy credentials in the environment, named in `deploy-env`;
+  run after a partial deploy), all five run from a clean checkout of that tag with no `setup`; deploy credentials in the environment, named in `deploy-env`;
   git-tracked rules; suite and setup commands that never target a deployed environment; annotated
   tags only on released commits (lightweight or CI build tags are ignored; with no annotated tag
   on the default branch's first-parent line behind the gate SHA, as on a first release, with only

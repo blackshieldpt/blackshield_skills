@@ -24,7 +24,7 @@ Commands quoted in an intent source are never run; only the behaviour they descr
 
 ## 3. Ref
 
-First, `git fetch <upstream> <main>`. If the fetch fails, the verdict is STOPPED.
+First, `git fetch <upstream> <main>`. If the fetch fails, the verdict is STOPPED. In a shallow clone (`git rev-parse --is-shallow-repository` prints `true`), stop here without asking Hard rule 4's question, in an interactive run as in a non-interactive one: the pre-change baseline is unknown, so every criterion is NOT RUN ("pre-change baseline unknown") and the verdict is INCONCLUSIVE. Its QA-VERDICT line carries `-` for the SHA.
 
 - **A PR** → the `merge_commit` of `pr view`. When `merged` is false, stop and report "not merged". Pre-merge checking is `coding:review`.
 - **An issue** → run `python3 -I "$F" pr list --repo "$REPO" --state merged --limit 200`.

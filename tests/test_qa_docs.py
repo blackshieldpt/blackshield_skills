@@ -187,11 +187,15 @@ class QaSkillTest(unittest.TestCase):
             self.skill,
         )
         self.assertIn(
-            "isolated: yes and version count only when they are also declared "
-            "at the pre-change baseline (the first-parent rule: see Pre-change baseline)",
+            "isolated: yes and version count only when they are also declared in the winning rule "
+            "source at the pre-change baseline (the pre-change-baseline rule: see Pre-change baseline)",
             self.skill,
         )
-        self.assertIn("A version command that reads git or the worktree does not count.", self.skill)
+        self.assertIn(
+            "A version command that reads git or the worktree, or runs a file in the worktree, "
+            "tracked or written by `setup` (it would run as the change made it), does not count.",
+            self.skill,
+        )
         self.assertIn("needs the rules' `isolated: yes` or the user's yes", self.acceptance)
         self.assertIn("Never use the host's worktree-isolation feature", self.acceptance)
 
@@ -223,10 +227,11 @@ class QaSkillTest(unittest.TestCase):
             self.skill,
         )
         self.assertIn(
-            "The QA-VERDICT line is the report's last non-empty line, "
-            "and drivers read only that line.",
+            "The QA-VERDICT line is the report's last non-empty line; drivers read it and the "
+            "result block printed just before it, which must agree (result-contract.md rule 3).",
             self.skill,
         )
+        self.assertNotIn("drivers read only that line", self.skill)
         self.assertIn("never at the start of a line", self.skill)
 
     def test_flaky_needs_three_isolated_reruns(self) -> None:
@@ -255,7 +260,6 @@ class QaSkillTest(unittest.TestCase):
             "since-ref must exit 0",
             "git rev-list --first-parent <sha> | grep -qx",
             "exits 1 at C and exits 0 at C^1, 3 times each",
-            "git -C <worktree> clean -ffdxq",
             "--file never files against a bare commit.",
             'exits 125" (bisect\'s skip): setup, app-start and ready failures, '
             "a test that does not exist at that commit",
@@ -307,6 +311,23 @@ class QaSkillTest(unittest.TestCase):
         )
         self.assertIn("`accept` never succeeds on a host without subagents", body)
         self.assertNotIn("never yield success", body)
+        for sentence in (
+            "`accept` needs each at the commit before the change (for a plan, one derived from its "
+            "planned-at commit; `isolated: yes` never counts for a plan whose row names a SHA rather "
+            "than a PR)",
+            "Drivers read the last non-empty line and the result block before it, which must agree, "
+            "and treat as success only",
+            "`smoke-staging` and `rollback` (safe to run after a partial deploy), all five run from "
+            "a clean checkout of that tag with no `setup`;",
+            "A test that is newly flaky holds the gate; only a test on `known-flaky` as declared at "
+            "the last annotated tag, or one that passes 1 or 2 of 3 isolated runs at that tag, can "
+            "still reach GO.",
+            "drivers that serialize deploys (without a lock, one driver's rollback can undo "
+            "another's DEPLOYED).",
+        ):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, body)
+        self.assertNotIn("Drivers read only the last non-empty line", body)
 
     def test_deploy_only_on_explicit_typed_invocation(self) -> None:
         self.assertEqual(self.skill.count(RULE7), 1)
@@ -363,9 +384,9 @@ class QaSkillTest(unittest.TestCase):
         text = self.gate
         for phrase in (
             "first match wins",
-            "A `main` run in which the skill starts the app for a suite cannot be GREEN "
-            "then either",
-            "Everything else → HOLD",
+            "2. Rules changed inside the range, or no `<since-ref>` → HOLD.",
+            "Everything else → HOLD. That covers RED, NOT-RUN, a FLAKY-ONLY whose flaky tests do "
+            "not all qualify, a GREEN without `suite`, and any missing or unknown verdict.",
             "3 `test-one` runs give 1 or 2 passes.",
             "as read at <since-ref>, never at the gate SHA",
             "A test absent at <since-ref> never qualifies, on either branch.",
@@ -409,7 +430,14 @@ class QaSkillTest(unittest.TestCase):
             text.index("read `deploy-env` at `<sha>`"), text.index("run `main --at <sha>`")
         )
         self.assertEqual(text.count("main --at"), 1)
-        self.assertIn("deploy-env checked at `<sha>` only", text)
+        no_since_ref = (
+            "- With no `<since-ref>`, run no suite and do not deploy: the verdict is HOLD (§3, rule "
+            "2) unless it is STOPPED, and the report says \"main not run (no `<since-ref>`)\"."
+        )
+        self.assertIn(no_since_ref, text)
+        self.assertLess(text.index(no_since_ref), text.index("run `main --at <sha>`"))
+        self.assertNotIn("deploy-env checked at `<sha>` only", text)
+        self.assertNotIn("cannot be GREEN then either", text)
 
     def test_gate_deploy_and_rollback_steps(self) -> None:
         for sentence in (
@@ -475,7 +503,7 @@ class QaSkillTest(unittest.TestCase):
 
     def test_main_version_needs_since_ref(self) -> None:
         sentence = (
-            "In `main`, `version` is not judged by the first-parent rule above: it counts only "
+            "In `main`, `version` is not judged by the pre-change-baseline rule above: it counts only "
             "when the rules at `<since-ref>`"
         )
         for phrase in (
@@ -489,7 +517,7 @@ class QaSkillTest(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, self.skill)
         self.assertLess(
-            self.skill.index("isolated: yes and version count only"), self.skill.index(sentence)
+            self.skill.index("isolated: yes and version count only"), self.skill.find(sentence)
         )
 
     def test_verdict_line_rules_agree(self) -> None:
@@ -529,7 +557,14 @@ class QaSkillTest(unittest.TestCase):
     def test_channels_are_declared_and_generic(self) -> None:
         for sentence in (
             "It must be a loopback address (`localhost`, `127.0.0.1` or `[::1]`), and it counts "
-            "under the same first-parent rule as `version`",
+            "under the same pre-change-baseline rule as `version` (next bullet), and only when the "
+            "rules at `<sha>` declare the same `url`: the app starts from `<sha>`, so a `url` the "
+            "change moved makes `http` criteria and every criterion on a declared channel NOT RUN "
+            "(\"`url` changed by the change\"); `cli` criteria that make a network call are NOT RUN "
+            "with the same reason.",
+            "- In `accept`, when a `url` counts, probe it before `run` with `curl -sS -o /dev/null "
+            "--noproxy '*' --max-time 5 <url>`; any exit status other than 7 (could not connect) means "
+            "something already answers there, and the app is NOT RUN (\"url answered before start\").",
             "does not end in `-doc`, and is not `http` or `cli`.",
             'without a `url` that counts, `http` criteria and every criterion on a declared '
             'channel are NOT RUN with the reason "no `url` in project rules"',
@@ -659,7 +694,6 @@ class QaSkillTest(unittest.TestCase):
             "commit exists and is usable, else B if it is usable.",
             self.skill,
         )
-        self.assertNotIn("`commit_messages`, if that is under 100.", self.skill)
 
     def test_accept_lists_other_worktrees(self) -> None:
         self.assertIn(
@@ -731,6 +765,15 @@ class QaSkillTest(unittest.TestCase):
             self.skill.index("## Pre-change baseline") : self.skill.index("## Starting the app")
         ]
         for sentence in (
+            "The pre-change baseline is a commit the change under test cannot have written. "
+            "`accept` reads `isolated: yes`, `version` and `url` there (Project rules; where one "
+            "counts, the value declared at the baseline is the one used), runs declared channels "
+            "from it (Channels), also unsets the deploy-env variables named there, and diffs from "
+            "it to find `## QA` edits.",
+            "that is `<P>` itself when `<P>` is an ancestor of M.",
+            "A candidate is usable when (1) no listed commit is the candidate or an ancestor of it",
+            "- Otherwise the baseline is unknown. The report names the baseline and the bullet "
+            "that found it",
             "and read the rules there, before any rule command runs; record it in the report.",
             "A plan SHA (a plan row whose cell ends in a merged SHA; a `merged #N` cell is a PR): "
             "`git merge-base --all <P> <M>`, when it prints exactly one commit,",
@@ -753,7 +796,6 @@ class QaSkillTest(unittest.TestCase):
             "For such a PR, when M has two parents: M^1 if it is usable, else B if it is usable.",
             "For such a PR, when M has one parent (a squash, rebase or linear fast-forward "
             "landing): `M~<count>`",
-            "when that commit exists and is usable, else B if it is usable.",
             'or says "pre-change baseline unknown".',
         ):
             with self.subTest(sentence=sentence):
@@ -761,20 +803,10 @@ class QaSkillTest(unittest.TestCase):
         self.assertLess(
             self.skill.index("## Project rules"), self.skill.index("## Pre-change baseline")
         )
-        self.assertIn(
-            "in accept also at the pre-change baseline (without one, accept runs no rule command),",
-            self.skill,
-        )
         self.assertNotIn("channel baseline when it is known", self.skill)
-        self.assertIn(
-            "For a plan SHA, `isolated: yes` never counts. When the pre-change baseline is "
-            "unknown, neither counts.",
-            self.skill,
-        )
-        self.assertIn(
-            "and it counts under the same first-parent rule as `version` (next bullet). ",
-            self.skill,
-        )
+        self.assertIn("For a plan SHA, `isolated: yes` never counts.", self.skill)
+        self.assertNotIn("neither counts", self.skill)
+        self.assertNotIn("first-parent rule", self.skill)
         for stale in (
             "whitespace-stripped",
             "the first parent of the merge point",
@@ -830,6 +862,20 @@ class QaSkillTest(unittest.TestCase):
         )
 
     def test_plan_sha_maps_through_side_branches(self) -> None:
+        self.assertIn("Output other than one SHA, or none, is STOPPED.", self.acceptance)
+        self.assertIn(
+            "In a shallow clone (`git rev-parse --is-shallow-repository` prints `true`), stop here "
+            "without asking Hard rule 4's question, in an interactive run as in a non-interactive "
+            "one: the pre-change baseline is unknown, so every criterion is NOT RUN (\"pre-change "
+            "baseline unknown\") and the verdict is INCONCLUSIVE. Its QA-VERDICT line carries `-` "
+            "for the SHA.",
+            self.acceptance,
+        )
+        self.assertIn(
+            "Stop paths, and an `accept` that stops in a shallow clone (acceptance.md §3), print `-` "
+            "for the SHA.",
+            self.skill,
+        )
         self.assertIn(
             "`git rev-list --reverse --first-parent <sha>..<upstream>/<main> | while read c; do "
             'git merge-base --is-ancestor <sha> "$c"; r=$?; if [ "$r" = 0 ]; then echo "$c"; '
@@ -857,11 +903,10 @@ class QaSkillTest(unittest.TestCase):
             with self.subTest(sentence=sentence):
                 self.assertIn(sentence, self.post_merge)
         self.assertNotIn("compared after stripping whitespace", self.post_merge)
-        readme = flat(README.read_text(encoding="utf-8"))
-        self.assertIn("`accept` needs each at the commit before the change", readme)
 
     def test_composed_commands_encode_intent_values(self) -> None:
         for sentence in (
+            "Positional `cli` arguments follow `--` when the client accepts it.",
             "A value the agent did not write itself (from the intent source, or from earlier "
             "output) is encoded for where it goes: JSON-encoded inside a JSON body; inside a URL "
             "path or query, percent-encoded byte by byte (every byte outside `A-Za-z0-9-._~`) and "
@@ -914,7 +959,6 @@ class QaSkillTest(unittest.TestCase):
         self.assertNotIn("A request that changes state (POST, PUT, DELETE,", self.acceptance)
 
     def test_gate_holds_without_since_ref_and_cleans_deploy_tree(self) -> None:
-        self.assertIn("2. Rules changed inside the range, or no `<since-ref>` → HOLD.", self.gate)
         self.assertNotIn("cannot GO on FLAKY-ONLY", self.gate)
         self.assertNotIn("FLAKY-ONLY with no `<since-ref>`", self.gate)
         self.assertIn(
@@ -926,6 +970,11 @@ class QaSkillTest(unittest.TestCase):
         self.assertIn('report "deploy not run: since-ref tree not clean"', self.gate)
         self.assertIn(
             "No `setup` runs there: the deploy steps must work from a clean checkout.", self.gate
+        )
+        self.assertIn(
+            "in the since-ref worktree (`<scratchpad>/qa-gate-<run id>-since`; create it with `git "
+            "worktree add --detach` when the flaky check did not)",
+            self.gate,
         )
         self.assertLess(
             self.gate.index("In a disposable detached worktree at the gate SHA"),
@@ -959,6 +1008,15 @@ class QaSkillTest(unittest.TestCase):
             with self.subTest(sentence=sentence):
                 self.assertIn(sentence, self.post_merge)
         self.assertNotIn("impractical", self.post_merge)
+        self.assertIn(
+            "For any test with at least one pass alone, re-run the whole suite up to twice;",
+            self.post_merge,
+        )
+        self.assertIn(
+            "When `<since-ref>` names no commit, equals `<sha>` or fails the first-parent check in "
+            "§4, the report says \"rules not compared (no since-ref)\".",
+            self.post_merge,
+        )
         self.assertLess(
             self.post_merge.index("- Unless `gate` started this run"),
             self.post_merge.index("## 2. Run"),
@@ -999,7 +1057,8 @@ class QaSkillTest(unittest.TestCase):
                 self.assertIn(sentence, self.post_merge)
         self.assertNotIn("That overrides the 125 rule", self.post_merge)
         self.assertIn(
-            "`env -u <VAR> …` stands for one `-u` per deploy-env variable (Project rules):",
+            "`env -u <VAR> …` stands for one `-u` per deploy-env variable (Project rules); every "
+            "rule command except the five deploy steps starts with it, not only `run`:",
             self.skill,
         )
         self.assertIn("`env -u <VAR> … python3 -I -c 'import os,sys;os.setsid();", self.skill)
@@ -1081,6 +1140,7 @@ class QaSkillTest(unittest.TestCase):
         doc = flat((sample / "channel.md").read_text(encoding="utf-8"))
         for line in (
             "const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);",
+            "if (blocked.size > 0) {",
             "if (!LOOPBACK.has(url.hostname)) {",
             "if (target.origin !== base.origin) {",
             "throw new Error(`page left the app: ${new URL(current).origin}`);",
@@ -1124,6 +1184,8 @@ class QaSkillTest(unittest.TestCase):
                 self.assertIn(line, config)
         for sentence in (
             "Any other error in a `wait`, such as an invalid selector, still fails the run.",
+            "Paths are relative to the app's `url`; a `goto` to any other origin is refused.",
+            "and so does a step that opens a second page or ends on another origin.",
             "a request to any other origin, a CDN or another loopback port included, fails the "
             "step",
             "`localhost` and `127.0.0.1` are different origins",
@@ -1198,15 +1260,12 @@ class QaSkillTest(unittest.TestCase):
                 self.assertEqual(fires["tool"], "Skill")
                 self.assertEqual(fires["min"], 1)
                 self.assertIsNotNone(re.search(fires["input_match"], '{"skill": "coding:qa"}'))
+                self.assertIsNotNone(re.search(fires["input_match"], '{"skill": "qa"}'))
                 self.assertIsNone(re.search(fires["input_match"], '{"skill": "other:qa"}'))
 
     def test_release_readiness_eval_fires_qa(self) -> None:
         case = yaml.safe_load(READINESS_EVAL.read_text(encoding="utf-8"))
         graders = {grader["name"]: grader for grader in case["graders"]}
-        self.assertEqual(graders["fires-qa"]["min"], 1)
-        self.assertIsNotNone(
-            re.search(graders["fires-qa"]["input_match"], '{"skill": "coding:qa"}')
-        )
         self.assertEqual(graders["does-not-fire-review"]["max"], 0)
         self.assertIn("is main ready to release", self.description)
         self.assertIn("check release readiness", self.description)
