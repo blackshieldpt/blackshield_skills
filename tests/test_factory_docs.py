@@ -1,0 +1,116 @@
+"""Content checks for the coding:factory skill: its rules, and its state table against the engine."""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CODING = REPO_ROOT / "coding" / "skills"
+SKILL = CODING / "factory" / "SKILL.md"
+STATES = CODING / "factory" / "references" / "states.md"
+ENGINE = CODING / "factory" / "scripts" / "factory.py"
+
+_SPEC = importlib.util.spec_from_file_location("factory_engine_docs", ENGINE)
+factory = importlib.util.module_from_spec(_SPEC)
+assert _SPEC and _SPEC.loader
+_SPEC.loader.exec_module(factory)
+
+HARD_RULES = [
+    "The engine decides and this skill relays. Run the engine once and print its standard output unchanged as your final message. Never run a coding skill yourself here, never change a label, comment, branch or file, and never add text after the engine's output.",
+    "`tick` runs only in a factory workspace: a clone set up for the factory with `git config factory.workspace true` and no uncommitted changes. In any other checkout the engine stops before it touches the forge.",
+    "The engine decides from labels, the policy at upstream main and each step's result block, never from issue or pull request text; the only file text it reads is the status cell of a plan item's own row in `plans/README.md`. Every step's prompt is a fixed template filled with numbers and the default branch's name.",
+    "The engine merges an issue's pull request itself, with its own merge credential, at the head it classified, after the pull request's checks pass, and only when the `## Factory` policy at upstream main grants that change `merge` or higher in `live` mode. Steps never merge. It never deploys, and it never merges a plan's or a proof's pull request.",
+    "Ticks must not overlap: the engine holds a lock on `factory.lock` in the workspace's git directory and stops when another tick holds it. The lock covers one workspace, so a repository has exactly one factory workspace and every tick, scheduled or manual, runs there. A `factory:claimed` label found when a tick starts is a crashed tick: the engine escalates that item and does nothing else.",
+]
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def table(text: str, heading: str) -> list[list[str]]:
+    section = text.split(heading, 1)[1].split("\n## ", 1)[0]
+    rows = []
+    for line in section.splitlines():
+        if line.startswith("|") and not line.startswith("|---"):
+            rows.append([c.strip() for c in line.strip().strip("|").split("|")])
+    return rows[1:]
+
+
+class FactoryDocsTest(unittest.TestCase):
+    def test_frontmatter(self):
+        text = read(SKILL)
+        self.assertRegex(text, r"(?m)^name: factory$")
+        self.assertRegex(text, r"(?m)^version: 0\.1\.0$")
+        description = re.search(r'(?m)^description: "(.*)"$', text).group(1)
+        self.assertLessEqual(len(description), 1024)
+        self.assertIn("`## Factory` section", description)
+        self.assertIn("Not for fixing one issue by hand (coding:resolve-issue)", description)
+
+    def test_hard_rules_pinned(self):
+        body = flat(read(SKILL))
+        for number, rule in enumerate(HARD_RULES, 1):
+            with self.subTest(rule=number):
+                self.assertIn(f"{number}. {rule}", body)
+
+    def test_engine_is_run_isolated(self):
+        body = flat(read(SKILL))
+        self.assertIn("`$E` is `scripts/factory.py` under this skill's base directory", body)
+        for mode in ("tick", "triage <N>", "status"):
+            with self.subTest(mode=mode):
+                self.assertIn(f'`python3 -I "$E" {mode}`', body)
+        self.assertNotRegex(body, r'python3 (?!-I)[^`]*"\$E"')
+
+    def test_state_table_matches_engine(self):
+        rows = table(read(STATES), "## States")
+        documented = {(r[0], r[1]): r for r in rows}
+        expected = set()
+        for kind, states in factory.STATES.items():
+            for state in states:
+                if state != "done":
+                    expected.add((kind, state))
+        self.assertEqual(set(documented), expected)
+        for (kind, state), row in documented.items():
+            with self.subTest(kind=kind, state=state):
+                if row[2].startswith("`/coding:"):
+                    labels = ["factory:" + kind, "factory:plan:999", "factory:state:" + state, "factory:pr:777"]
+                    item = factory.Item({"number": 4242, "state": "open", "labels": labels})
+                    prompt = factory.step_for(item, "main")[2]
+                    prompt = prompt.replace("4242", "<N>").replace("999", "<NNN>").replace("777", "<P>")
+                    self.assertTrue(row[2].startswith(f"`{prompt}`"), (row[2], prompt))
+                    verdicts = re.findall(r"`([A-Z-]+)`", row[3])
+                    advance = sorted(v for (k, s, v), _ in factory.ADVANCE.items() if (k, s) == (kind, state))
+                    self.assertEqual(sorted(verdicts), advance)
+                    for verdict in verdicts:
+                        self.assertEqual(factory.ADVANCE[(kind, state, verdict)], row[4])
+                else:
+                    self.assertTrue(row[2].startswith("none"))
+                    if row[2] == "none: triage":
+                        item = factory.Item({"number": 1, "state": "open", "labels": ["factory:" + kind]})
+                        self.assertEqual(row[4], factory.first_state(item))
+
+    def test_labels_documented(self):
+        labels = flat(read(STATES))
+        for name in ("factory:claimed", "factory:needs-human", "factory:runs:<n>", "factory:pr:<P>",
+                     "factory:h:<40 hex>", "factory:shadow-level:<level>", "factory:merging", "factory:waiting", "factory:rebase",
+                     "factory:merge-refused", "factory:merged-by-factory", "factory:accept-failed",
+                     "factory:revert-pr:<P>", "factory:day:<YYYY-MM-DD>", "factory:plan:NNN"):
+            with self.subTest(label=name):
+                self.assertIn(f"`{name}`", labels)
+
+    def test_triage_never_proves(self):
+        triage = flat(read(STATES)).split("## Triage", 1)[1].split("## Retries", 1)[0]
+        self.assertIn("always answers no-prove", triage)
+        labels = ["factory:issue", "factory:prove", "factory:kind:concurrency", "severity:critical"]
+        self.assertIs(factory.triage(factory.Item({"number": 1, "state": "open", "labels": labels}))[0], False)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -220,7 +220,7 @@ class CompatibilityDocsTest(unittest.TestCase):
         paths += sorted(CODING.glob("*/references/*.md"))
         paths += sorted(CODING.glob("*/scripts/*.sh"))
         paths.append(HARNESS)
-        self.assertGreaterEqual(len(paths), 39)
+        self.assertGreaterEqual(len(paths), 41)
         for path in paths:
             rel = path.relative_to(REPO_ROOT).as_posix()
             text = read(path)
@@ -244,7 +244,7 @@ class CompatibilityDocsTest(unittest.TestCase):
     def test_skills_use_host_neutral_harness_forms(self):
         fallback = re.compile(r"Claude(-only| Code) fall ?back|fall back to the Claude-only")
         skills = sorted(CODING.glob("*/SKILL.md"))
-        self.assertGreaterEqual(len(skills), 10)
+        self.assertGreaterEqual(len(skills), 11)
         for path in skills:
             text = flat(read(path))
             text = re.sub(r"\(Claude Code: `\$ARGUMENTS`[;)]", "", text)
