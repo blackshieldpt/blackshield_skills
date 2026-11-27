@@ -138,7 +138,8 @@ Set it only after these passed on this host, and re-run them after any change to
 - the probe: as `factory`, `Env().runner_uid()` from the installed `factory.py` prints the id of `factory-step-<repo>`, not `factory`'s and not 0;
 - the scripts refuse a path outside the exchange directory (`sudo -n /usr/local/libexec/factory-step-run <repo> /tmp` exits 2);
 - isolation: a step run through the runner, while a stand-in process holds the merge token in its environment the way the tick unit does, cannot read `/etc/factory`, the workspace or the stand-in's `/proc` entries, cannot write the plugin, cannot list the exchange directory, finds the merge token nowhere in any `/proc/*/cmdline`, any `/proc/*/environ` or its own environment, leaves no process behind, and leaves nothing in its home, `/tmp`, `/var/tmp` or `/dev/shm` that the next step sees;
-- `git` refuses a bundle with a malformed commit under `fetch.fsckObjects`.
+- `git` refuses a bundle with a malformed commit under `fetch.fsckObjects`;
+- `sysctl -n kernel.yama.ptrace_scope` prints 1 or more (otherwise set `kernel.yama.ptrace_scope=1` in `/etc/sysctl.d`): `step_runner.py` runs as the step's own user, so with 0 a step could trace its runner and rewrite its exit status to 75, which the engine reads as a busy runner and which stops the tick without counting a run.
 
 ## What the engine checks, and what it cannot
 

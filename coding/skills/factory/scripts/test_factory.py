@@ -35,6 +35,10 @@ POLICY = (
 )
 SHA = "a" * 40
 HEAD = "factory:h:" + SHA
+MERGE = "e" * 40
+DOCS_RAW = ":100644 100644 1111111 2222222 M\0docs/a.md\0"
+DOCS_POLICY = POLICY.format(mode="live", per_day=5).replace(
+    "- protected-paths: token/**\n", "- protected-paths: token/** docs/security.md\n- docs-paths: docs/*.md README.md\n")
 GIT_ENV = {
     **os.environ,
     "GIT_CONFIG_GLOBAL": os.devnull,
@@ -568,6 +572,14 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertEqual(len(env.merges), 2)
 
+    def test_rebase_landing_is_refused_with_net_change_conditions(self):
+        env = FakeEnv([pr_open()], prs={"31": pr()})
+        with mock.patch.dict(os.environ, {"FACTORY_MERGE_METHOD": "rebase"}):
+            self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
+        self.assertEqual(env.merges, [])
+        self.assertNotIn("factory:claimed", env.labels(7))
+        self.assertNotIn("factory:merging", env.labels(7))
+
     def test_merge_refusal_reads_the_pull_request_first(self):
         env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
@@ -758,6 +770,139 @@ class FactoryTest(unittest.TestCase):
         self.tick(env)
         self.assertIn("factory:runs:1", env.labels(7))
         self.assertNotIn("factory:state:done", env.labels(7))
+
+    def docs_env(self, verdict="GREEN", reported=MERGE, raw=DOCS_RAW, labels=(), policy=DOCS_POLICY, **view):
+        reply = block("qa", "main", verdict, "sha:" + reported, vetting="n/a") + f"QA-VERDICT: main {verdict} {reported}\n"
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31", *labels)],
+                      prs={"31": pr(**{"merged": True, "state": "merged", "merge_commit": MERGE, **view})}, replies=[reply],
+                      raw=raw, policy=policy)
+        return env
+
+    def test_docs_only_merge_is_accepted_by_qa_main(self):
+        env = self.docs_env()
+        env.merge_log = [(MERGE, 7, "merge")]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], f"/coding:qa main {SHA} --at {MERGE}")
+        self.assertIn("factory:state:done", env.labels(7))
+        self.assertEqual(env.accepted_log, {MERGE})
+        self.assertIn(("git", "diff", "-z", "--raw", "--no-renames", "--no-textconv", "--no-ext-diff", SHA, MERGE), env.calls)
+        self.assertIn(("git", "diff", "-z", "--raw", "--no-renames", "--no-textconv", "--no-ext-diff", f"{SHA}...{SHA}"), env.calls)
+        self.assertIn(("git", "rev-parse", "--verify", "-q", "refs/factory/pr-31^{commit}"), env.calls)
+        cases = {
+            "a code path": dict(raw=DOCS_RAW + ":100644 100644 1111111 2222222 M\0src/a.go\0"),
+            "a protected docs path": dict(raw=":100644 100644 1111111 2222222 M\0docs/security.md\0"),
+            "a mode change": dict(raw=":100644 100755 1111111 1111111 M\0docs/a.md\0"),
+            "a symbolic link": dict(raw=":100644 120000 1111111 2222222 T\0docs/a.md\0"),
+            "not merged": dict(merged=False),
+            "no docs-paths": dict(policy=POLICY.format(mode="live", per_day=5)),
+            "another head": dict(sha="9" * 40),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(case=name):
+                env = self.docs_env(**kwargs)
+                self.tick(env)
+                self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
+        env = self.docs_env(policy=POLICY.format(mode="live", per_day=5))
+        self.tick(env)
+        self.assertEqual([c for c in env.calls if c[:3] == ("forge", "pr", "view")], [])
+        env = self.docs_env()
+        env.not_on_main.add(MERGE)
+        self.tick(env)
+        self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
+        env = self.docs_env()
+        git = env.git
+        env.git = lambda *args, **kw: "" if args[-1] == f"{MERGE}^1^{{commit}}" else git(*args, **kw)
+        self.tick(env)
+        self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
+        env = self.docs_env()
+        env.prs["31"]["merge_commit"] = None
+        self.tick(env)
+        self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
+        with self.subTest(case="a fast-forward to the head"):
+            env = self.docs_env()
+            git = env.git
+            env.git = lambda *args, **kw: "" if args[-1] == f"{MERGE}^2^{{commit}}" else git(*args, **kw)
+            self.tick(env)
+            self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
+            self.assertIn(("git", "merge-base", "--is-ancestor", SHA, MERGE), env.calls)
+        with self.subTest(case="another base"):
+            env = self.docs_env(base="release")
+            self.tick(env)
+            self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
+        for case, log, raw, prompt in (
+                ("a squash landing", "c" * 40, DOCS_RAW, f"/coding:qa main {SHA} --at {MERGE}"),
+                ("a squash landing with code in one commit", "c" * 40,
+                 ":100644 100644 1111111 2222222 M\0src/a.go\0", "/coding:qa accept issue 7"),
+                ("a squash landing of a branch with a merge", "m" * 40, DOCS_RAW, "/coding:qa accept issue 7")):
+            with self.subTest(case=case):
+                env = self.docs_env()
+                env.not_on_main.add(SHA)
+                git, logs = env.git, []
+
+                def fake(*args, log=log, raw=raw, git=git, logs=logs, **kw):
+                    if args[-1] == f"{MERGE}^2^{{commit}}":
+                        return ""
+                    if args[0] == "log":
+                        logs.append(args)
+                        return (log + "\n") if ("--merges" in args) == log.startswith("m") else ""
+                    if args[0] == "diff" and args[-2:] == (f"{log}^", log):
+                        return raw
+                    return git(*args, **kw)
+                env.git = fake
+                self.tick(env)
+                self.assertEqual(env.prompts[0][0], prompt)
+                self.assertEqual(logs[0], ("log", "--merges", "--format=%H", f"{SHA}..{SHA}"))
+        with self.subTest(case="code only in the pull request's own diff"):
+            env = self.docs_env()
+            git = env.git
+            env.git = lambda *args, **kw: (DOCS_RAW + ":100644 100644 1111111 2222222 M\0src/a.go\0"
+                                           if args[0] == "diff" and args[-1] == f"{SHA}...{SHA}" else git(*args, **kw))
+            self.tick(env)
+            self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
+        with self.subTest(case="the check fails"):
+            env = self.docs_env()
+            env.prs["31"] = factory.Stop("stop-condition", "forge.py pr view exited 1", 1)
+            out = self.tick(env)
+            self.assertEqual(env.prompts and env.prompts[0][0], "/coding:qa accept issue 7", out)
+            self.assertIn("the docs-only check failed; running qa accept", out)
+            env = self.docs_env()
+            env.prs["31"] = factory.Stop("auth", "the forge refused the credentials", 3)
+            self.assertEqual(self.outcome(env), ("STOPPED", "auth"))
+            self.assertEqual(env.prompts, [])
+
+    def test_docs_only_acceptance_verdicts(self):
+        env = self.docs_env("FLAKY-ONLY")
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertIn("factory:runs:1", env.labels(7))
+        self.assertIn("factory:state:accepting", env.labels(7))
+        env = self.docs_env("NOT-RUN")
+        env.replies = [block("qa", "main", "NOT-RUN", "sha:" + MERGE, vetting="n/a", escalate="not-run")
+                       + f"QA-VERDICT: main NOT-RUN {MERGE}\n"]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertIn("factory:runs:1", env.labels(7))
+        env = self.docs_env()
+        env.replies = [block("qa", "main", "GREEN", "sha:" + MERGE, vetting="n/a")]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertIn("factory:runs:1", env.labels(7))
+        self.assertNotIn("factory:state:done", env.labels(7))
+        env = self.docs_env("RED", reported="9" * 40, labels=("factory:merged-by-factory",), commits=["c"])
+        env.merge_log = [(MERGE, 7, "merge")]
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertIn("factory:accept-failed", env.labels(7))
+        self.assertEqual(env.created_prs, [])
+        self.assertIn("qa main did not report the merge commit", env.comments[7][0])
+        env = self.docs_env("GREEN", reported="9" * 40)
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertNotIn("factory:state:done", env.labels(7))
+        self.assertEqual(env.accepted_log, set())
+        env = self.docs_env("RED", labels=("factory:merged-by-factory",), commits=["c"])
+        env.merge_log = [(MERGE, 7, "merge")]
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        labels = env.labels(7)
+        self.assertIn("factory:accept-failed", labels)
+        self.assertIn("factory:revert-pr:90", labels)
+        self.assertIn(("git", "revert", "--no-edit", "-m", "1", MERGE), env.calls)
+        self.assertIn("qa main found the default branch red", env.created_prs[0][env.created_prs[0].index("--title") + 1])
 
     def test_reject_after_factory_merge_opens_revert(self):
         env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31", "factory:merged-by-factory")],
@@ -1233,6 +1378,30 @@ class RuntimeTest(unittest.TestCase):
         code, out = self.run_main(env, "deploy")
         self.assertEqual((code, env.prompts, env.deploy_log and env.deploy_log[0]), (0, [], "held"), out)
         self.assertIn("issue 1 failed its acceptance check", out)
+
+    def test_deploy_alert_clock_runs_from_the_first_wait_at_a_head(self):
+        env = self.deploy_env()
+        env.issues[1]["labels"].append("factory:state:accepting")
+        code, out = self.run_main(env, "deploy")
+        self.assertEqual((code, env.deploy_log), (0, ("waiting", SHA, env.clock)), out)
+        start = env.clock
+        env.clock += 3600
+        env.issues[1]["labels"].append("factory:accept-failed")
+        code, out = self.run_main(env, "deploy")
+        self.assertEqual((code, env.deploy_log), (0, ("held", SHA, start)), out)
+        env.issues[1]["labels"].remove("factory:accept-failed")
+        env.clock += 3600
+        code, out = self.run_main(env, "deploy")
+        self.assertEqual((code, env.deploy_log), (0, ("held", SHA, start)), out)
+        self.assertIn("issue 1 is still being accepted", out)
+        env.clock = start + factory.HOLD_ALERT
+        code, out = self.run_main(env, "deploy")
+        self.assertEqual(code, 1, out)
+        env = self.deploy_env()
+        env.replies = [block("qa", "gate", "HOLD", "sha:" + SHA, vetting="n/a") + "QA-VERDICT: gate HOLD " + SHA + "\n"]
+        env.on_drive = lambda cwd: setattr(env, "clock", env.clock + 7200)
+        code, out = self.run_main(env, "deploy")
+        self.assertEqual((code, env.deploy_log), (0, ("held", SHA, env.clock)), out)
 
     def test_deploy_backs_off_and_stops_after_a_failed_run(self):
         env = self.deploy_env()

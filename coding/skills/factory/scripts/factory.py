@@ -553,7 +553,8 @@ def first_state(item: Item) -> str:
     return "resolving" if item.kind == "issue" else "reviewing"
 
 
-def step_for(item: Item, main: str) -> tuple[str, str, str]:
+def step_for(item: Item, main: str, docs: tuple[str, str] | None = None) -> tuple[str, str, str]:
+    """docs: (first parent, merge commit) of an issue's docs-only merge, accepted by qa main there."""
     n, plan = item.number, item.plan
     resolve = f"{n}"
     if item.flag("rebase"):
@@ -569,6 +570,8 @@ def step_for(item: Item, main: str) -> tuple[str, str, str]:
         ("plan", "accepting"): ("qa", "accept", f"accept plan {plan}"),
         ("prove", "proving"): ("verify-formal", "create", f"create issue {n}"),
     }
+    if docs and (item.kind, item.state) == ("issue", "accepting"):
+        table[("issue", "accepting")] = ("qa", "main", f"main {docs[0]} --at {docs[1]}")
     skill, mode, args = table[(item.kind, item.state)]
     return skill, mode, f"/coding:{skill} {args}".strip()
 
@@ -577,6 +580,7 @@ ADVANCE = {
     ("issue", "proving", "FINDING"): "resolving",
     ("issue", "resolving", "PR-OPEN"): "pr-open",
     ("issue", "accepting", "ACCEPT"): "done",
+    ("issue", "accepting", "GREEN"): "done",
     ("plan", "proving", "FINDING"): "reviewing",
     ("plan", "reviewing", "READY"): "executing",
     ("plan", "executing", "APPROVE"): "pr-open",
@@ -585,7 +589,7 @@ ADVANCE = {
     ("prove", "proving", "HOLDS"): "pr-open",
     ("prove", "proving", "DOCUMENTED-LIMITATION"): "pr-open",
 }
-RETRY_VERDICTS = {("plan", "reviewing", "REVISE")}
+RETRY_VERDICTS = {("plan", "reviewing", "REVISE"), ("issue", "accepting", "FLAKY-ONLY")}
 ESCALATE_OK = {("plan", "reconciling", "RECONCILED", "needs-decision")}
 
 
@@ -672,6 +676,7 @@ class Tick:
         self.escalated = None
         self.merge_level = "pr"
         self.isolated = False
+        self.docs: tuple[str, str] | None = None
 
     # -- forge writes ---------------------------------------------------
     def ensure_label(self, name: str) -> None:
@@ -817,6 +822,43 @@ class Tick:
         result["sha"] = sha
         return result
 
+    def docs_merge(self, item: Item) -> tuple[str, str] | None:
+        """(first parent, merge commit) when every path the item's merged pull request changed is a
+        docs path (factory_policy.docs_only), judged on the merge commit against its first parent and
+        on the pull request's classified head against its merge base; None sends it to qa accept."""
+        if not item.pr or not self.policy.get("docs"):
+            return None
+        view = self.env.forge("pr", "view", item.pr, "--repo", self.ctx["repo"])
+        merge, head = view.get("merge_commit") or "", view.get("head_sha") or ""
+        if not view.get("merged") or view.get("base") != self.ctx["main"] or not SHA1.match(merge) or not SHA1.match(head):
+            return None
+        ref = f"refs/factory/pr-{item.pr}^{{commit}}"
+        if self.env.git("rev-parse", "--verify", "-q", ref, check=False).strip() != head:
+            return None  # the head the engine fetched when it classified the pull request
+        if self.env.git_rc(["merge-base", "--is-ancestor", merge, f"origin/{self.ctx['main']}"])[0] != 0:
+            return None
+        parent = self.env.git("rev-parse", "--verify", "-q", f"{merge}^1^{{commit}}", check=False).strip()
+        if not SHA1.match(parent):
+            return None
+        if (self.env.git_rc(["merge-base", "--is-ancestor", head, merge])[0] == 0
+                and self.env.git("rev-parse", "--verify", "-q", f"{merge}^2^{{commit}}", check=False).strip() != head):
+            return None
+        paths, specs = [], [[parent, merge], [f"{parent}...{head}"]]
+        if self.env.git("rev-parse", "--verify", "-q", f"{merge}^2^{{commit}}", check=False).strip() != head:
+            # a squash or rebase landing: judge each commit of the pull request too, and refuse merges inside it
+            if self.env.git("log", "--merges", "--format=%H", f"{parent}..{head}").strip():
+                return None
+            specs += [[f"{c}^", c] for c in self.env.git("log", "--no-merges", "--format=%H", f"{parent}..{head}").split()]
+        for spec in specs:
+            fields = self.env.git("diff", "-z", "--raw", "--no-renames", "--no-textconv", "--no-ext-diff",
+                                  *spec).split("\0")
+            for meta, path in zip(fields[0::2], fields[1::2]):
+                modes = meta[1:].split(" ")[:2]
+                if set(modes) & {"160000", "120000"} or ("000000" not in modes and modes[0] != modes[1]):
+                    return None
+                paths.append(path)
+        return (parent, merge) if policy_mod.docs_only(self.policy, paths) else None
+
     def poll(self, item: Item) -> bool:
         """Advance a pr-open item whose pull request a person merged or closed."""
         view = self.env.forge("pr", "view", item.pr, "--repo", self.ctx["repo"])
@@ -938,9 +980,13 @@ class Tick:
     def merge(self, item: Item, sha: str) -> dict:
         if not os.environ.get("FACTORY_MERGE_TOKEN"):
             raise Stop("not-run", "FACTORY_MERGE_TOKEN is not set; the factory merges only with its own credential")
+        method = os.environ.get("FACTORY_MERGE_METHOD", "squash")
+        if method == "rebase" and any(c["level"] != "pr" and (c["when"].get("docs") or c["when"].get("unprotected"))
+                                      for c in self.policy["classes"]):
+            raise Stop("stop-condition", "FACTORY_MERGE_METHOD=rebase lands each commit, but the policy's docs and "
+                       "unprotected conditions judge the pull request's net change; use squash or merge")
         self.claim(item)
         self.relabel(item, ["factory:merging"], [])
-        method = os.environ.get("FACTORY_MERGE_METHOD", "squash")
         artifacts = [f"issue:{item.number}", f"pr:{item.pr}"]
         refused = None
         self.env.record_merge_intent(self.git_dir, item.number, item.pr, sha)
@@ -977,7 +1023,15 @@ class Tick:
         return {"verdict": "ESCALATED", "artifacts": artifacts}
 
     def step(self, item: Item) -> dict:
-        skill, mode, prompt = step_for(item, self.ctx["main"])
+        self.docs = None
+        if (item.kind, item.state) == ("issue", "accepting"):
+            try:
+                self.docs = self.docs_merge(item)
+            except Exception as exc:  # noqa: BLE001 - the item falls back to qa accept
+                if isinstance(exc, Stop) and exc.reason == "auth":
+                    raise
+                self.notes.append(f"issue {item.number}: the docs-only check failed; running qa accept")
+        skill, mode, prompt = step_for(item, self.ctx["main"], self.docs)
         state = item.state
         self.claim(item)
         block = None
@@ -1057,6 +1111,8 @@ class Tick:
             self.relabel(item, [f"factory:pr:{prs[0]}", f"factory:h:{view['head_sha']}"], old)
             item.pr, item.head = prs[0], view["head_sha"]
         elif (item.kind, state) == ("issue", "accepting"):
+            if self.docs and f"sha:{self.docs[1]}" not in typed:
+                raise Stop("needs-decision", "qa main reported another commit than the merge it was asked to check")
             commits = [c for c, (n, _lvl) in self.env.merge_records(self.git_dir).items() if n == str(item.number)]
             self.env.record_accepted(self.git_dir, commits[-1] if commits else "-")
         elif (item.kind, state) == ("plan", "executing"):
@@ -1104,9 +1160,12 @@ class Tick:
         return number
 
     def on_failure(self, item: Item, state: str, block: dict | None) -> str | None:
-        if (item.kind, state) != ("issue", "accepting") or block is None or block["verdict"] != "REJECT":
+        if (item.kind, state) != ("issue", "accepting") or block is None or block["verdict"] not in ("REJECT", "RED"):
             return
+        why = "qa accept rejected" if block["verdict"] == "REJECT" else "qa main found the default branch red at the merge of"
         self.relabel(item, ["factory:accept-failed"], [])
+        if block["verdict"] == "RED" and not (self.docs and f"sha:{self.docs[1]}" in block["artifacts"].split(" ")):
+            return "No revert pull request was opened: qa main did not report the merge commit it was asked to check."
         if not item.pr:
             return
         view = self.env.forge("pr", "view", item.pr, "--repo", self.ctx["repo"])
@@ -1130,8 +1189,8 @@ class Tick:
             return "No revert pull request was opened: the merge has a shape the factory does not revert."
         self.env.git("-C", work, "switch", "-q", "--discard-changes", "-C", branch, f"origin/{self.ctx['main']}")
         self.env.git("-C", work, *revert)
-        self.open_pr(item, branch, f"Revert pull request #{item.pr} (qa accept rejected issue #{item.number})",
-                     f"qa accept rejected issue #{item.number} after the factory merged #{item.pr}. "
+        self.open_pr(item, branch, f"Revert pull request #{item.pr} ({why} issue #{item.number})",
+                     f"{why} issue #{item.number} after the factory merged #{item.pr}. "
                      "This revert was opened by coding:factory; a person decides whether to merge it.\n",
                      label="revert-pr")
 
@@ -1276,9 +1335,11 @@ def run_routine(env: Env, name: str) -> tuple[str, int]:
 def hold(env: Env, git_dir: str, head: str, why: str) -> tuple[str, int]:
     """Hold the deploy at head until main moves; alert once it has been held for HOLD_ALERT seconds."""
     state = env.deploy_state(git_dir)
-    if state is None or state[0] != "held" or state[1] != head:
+    if state is None or state[1] != head or state[0] == "failed":
         state = ("held", head, env.now())
-        env.record_deploy_state(git_dir, state)
+    else:
+        state = ("held", head, state[2])  # the alert clock runs from the first wait or hold at this head
+    env.record_deploy_state(git_dir, state)
     hours = (env.now() - state[2]) / 3600
     return f"deploy: held at {head[:12]} for {hours:.0f} h: {why}", 1 if hours * 3600 >= HOLD_ALERT else 0
 
@@ -1313,7 +1374,7 @@ def run_deploy(env: Env) -> tuple[str, int]:
         if "factory:accept-failed" in labels:
             return hold(env, tick.git_dir, head, f"issue {merges[c][0]} failed its acceptance check")
         if "factory:state:accepting" in labels or c not in accepted:
-            if state is None or state[0] != "waiting" or state[1] != head:
+            if state is None or state[1] != head or state[0] == "failed":
                 state = ("waiting", head, env.now())
                 env.record_deploy_state(tick.git_dir, state)
             hours = (env.now() - state[2]) / 3600
