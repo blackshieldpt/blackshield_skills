@@ -247,7 +247,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         coding_manifest = json.loads(read(PLUGIN_MANIFESTS["coding"]))
         self.assertEqual(
             coding_manifest["version"],
-            "0.30.0",
+            "0.31.0",
             "coding plugin version changed; update the release with the tests",
         )
         review = REPO_ROOT / "coding" / "skills" / "review" / "SKILL.md"
@@ -301,7 +301,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         factory = REPO_ROOT / "coding" / "skills" / "factory" / "SKILL.md"
         self.assertEqual(
             frontmatter(factory).get("version"),
-            "0.3.0",
+            "0.4.0",
             "factory version changed; update the release with the tests",
         )
 
