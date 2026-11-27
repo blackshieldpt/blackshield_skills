@@ -236,7 +236,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         coding_manifest = json.loads(read(PLUGIN_MANIFESTS["coding"]))
         self.assertEqual(
             coding_manifest["version"],
-            "0.25.0",
+            "0.26.0",
             "coding plugin version changed; update the release with the tests",
         )
         review = REPO_ROOT / "coding" / "skills" / "review" / "SKILL.md"
@@ -281,6 +281,12 @@ class ReleaseHygieneTests(unittest.TestCase):
             "0.5.0",
             "qa version changed; update the release with the tests",
         )
+        verify_formal = REPO_ROOT / "coding" / "skills" / "verify-formal" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(verify_formal).get("version"),
+            "0.1.0",
+            "verify-formal version changed; update the release with the tests",
+        )
 
     def test_marketplace_descriptions_match_manifests(self) -> None:
         marketplace = json.loads(read(REPO_ROOT / ".claude-plugin" / "marketplace.json"))
@@ -298,6 +304,10 @@ class ReleaseHygieneTests(unittest.TestCase):
             "adapted from shadcn/improve",
             normalized(read(LICENSE)),
         )
+        self.assertIn(
+            "coding/skills/verify-formal is adapted from cursor/plugins pstack",
+            normalized(read(LICENSE)),
+        )
         text = read(README)
         section = text.split("## License", 1)
         self.assertEqual(len(section), 2, "README has no `## License` section")
@@ -306,6 +316,7 @@ class ReleaseHygieneTests(unittest.TestCase):
             "coding/skills/improve, review-plan, execute-plan and reconcile-plans are adapted",
             body,
         )
+        self.assertIn("coding/skills/verify-formal is adapted from", body)
         self.assertIn("the other skills are blackshield's own work", body)
         self.assertNotIn("original notice is retained", body)
 

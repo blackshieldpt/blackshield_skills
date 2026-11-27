@@ -8,7 +8,7 @@ and can also be installed as plain Agent Skills in OpenCode and Codex.
 | Plugin | Path | Skills |
 |---|---|---|
 | [Blueprint](#blueprint) | `blueprint/` | `blueprint` |
-| [Coding](#coding) | `coding/` | `resolve-issue`, `file-issue`, `review`, `audit-codebase-security`, `improve`, `review-plan`, `execute-plan`, `reconcile-plans`, `qa` |
+| [Coding](#coding) | `coding/` | `resolve-issue`, `file-issue`, `review`, `audit-codebase-security`, `improve`, `review-plan`, `execute-plan`, `reconcile-plans`, `qa`, `verify-formal` |
 | [ClickHouse](#clickhouse) | `clickhouse/` | `clickhouse` |
 
 ### Blueprint
@@ -203,6 +203,26 @@ flowchart TD
   (`./node_modules/.bin/playwright install chromium`); with pnpm workspaces or Yarn Plug'n'Play,
   adjust both commands.
 
+#### Formal verification
+
+- **`verify-formal`** checks one promise the code makes against every interleaving of a small
+  model, or every input up to a bound. `assess [<path or area>]` reads the code and rates where a
+  model is worth building and where a test is enough, building nothing. `create [<target>]` picks
+  the tool by the question: TLA+ checked by TLC for ordering questions (two requests, goroutines,
+  instances or retries interleaving), Go native fuzzing for a per-input property. It writes the model
+  from the code, proves each property can fail on a broken variant, replays every counterexample
+  against the real code, and leaves `verification/<area>/` with a `check.sh`, plus a project-local
+  `verify-<area>` skill that records the covered files and the sync commit. It prints the `- formal:`
+  line to add to the `## QA` section; `qa` does not run it yet. Each property ends HOLDS (within its
+  bounds), FINDING, UNDECIDED, DOCUMENTED LIMITATION or NOT RUN; NOT RUN is never a pass. The skill
+  never edits product code and commits or pushes only when asked. The first TLC run on any host
+  needs network and Java 11+ to download the pinned `tla2tools.jar` (checked against its SHA-256 before
+  every use); set `TLA2TOOLS_JAR` to the 1.7.4 jar or to a writable path on hosts that cannot write
+  `$HOME`.
+  *Triggers:* "formally verify X", "model-check this race", "can these two requests interleave
+  badly", "prove this invariant holds", "write a TLA+ model of X", "fuzz this Go function for every
+  input", "is this worth formal verification", "which code here needs a model check".
+
 ### ClickHouse
 
 Practices, tunables and gotchas for designing, querying and operating ClickHouse.
@@ -240,6 +260,7 @@ merges.
 | `file-issue`, `resolve-issue`, `review --comment`, `improve --issues` | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`) | yes (`forge.py`; token) |
 | Plan workflows | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`) | yes (`forge.py`) |
 | `qa` | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`; needs network) | yes (`forge.py`) |
+| `verify-formal` | yes | yes (install `_shared`) | yes (install `_shared`; needs network and a writable cache, or `TLA2TOOLS_JAR`) | yes |
 
 The forge adapter, the harness contract and the result contract live in `coding/skills/_shared/`. Every coding skill's report carries the result block that `result-contract.md` defines, placed as its rule 1 says, for scripts and other drivers to read. For `qa`, drivers also check that the block agrees with the QA-VERDICT line.
 `review` PR reads and the `reconcile-plans` PR fallback run through the adapter: `gh` on GitHub, the
@@ -417,6 +438,8 @@ commands are Claude Code-only.
 MIT; see [`LICENSE.md`](LICENSE.md). Copyright © 2026 Blackshield.
 `coding/skills/improve`, `review-plan`, `execute-plan` and `reconcile-plans` are adapted
 from [`shadcn/improve`](https://github.com/shadcn/improve) (MIT, copyright © 2026 shadcn);
-Blackshield's changes to them are modifications, copyright © 2026 Blackshield. The other
-skills are Blackshield's own work. `coding/skills/improve/LICENSE.md` carries the upstream
+Blackshield's changes to them are modifications, copyright © 2026 Blackshield.
+`coding/skills/verify-formal` is adapted from [`cursor/plugins` pstack](https://github.com/cursor/plugins/tree/main/pstack)
+(MIT, copyright © 2026 Lauren Tan); Blackshield's changes to it are modifications, copyright © 2026
+Blackshield. The other skills are Blackshield's own work. `coding/skills/improve/LICENSE.md` carries the upstream
 MIT terms with both copyright lines, annotated as original work and modifications.

@@ -37,6 +37,10 @@ ROWS = [
         "`qa`",
         ["yes", "yes (`forge.py`; install `_shared`)", "yes (`forge.py`; install `_shared`; needs network)", "yes (`forge.py`)"],
     ),
+    (
+        "`verify-formal`",
+        ["yes", "yes (install `_shared`)", "yes (install `_shared`; needs network and a writable cache, or `TLA2TOOLS_JAR`)", "yes"],
+    ),
 ]
 
 
@@ -216,7 +220,7 @@ class CompatibilityDocsTest(unittest.TestCase):
         paths += sorted(CODING.glob("*/references/*.md"))
         paths += sorted(CODING.glob("*/scripts/*.sh"))
         paths.append(HARNESS)
-        self.assertGreaterEqual(len(paths), 33)
+        self.assertGreaterEqual(len(paths), 39)
         for path in paths:
             rel = path.relative_to(REPO_ROOT).as_posix()
             text = read(path)
@@ -240,7 +244,7 @@ class CompatibilityDocsTest(unittest.TestCase):
     def test_skills_use_host_neutral_harness_forms(self):
         fallback = re.compile(r"Claude(-only| Code) fall ?back|fall back to the Claude-only")
         skills = sorted(CODING.glob("*/SKILL.md"))
-        self.assertGreaterEqual(len(skills), 9)
+        self.assertGreaterEqual(len(skills), 10)
         for path in skills:
             text = flat(read(path))
             text = re.sub(r"\(Claude Code: `\$ARGUMENTS`[;)]", "", text)
