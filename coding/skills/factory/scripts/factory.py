@@ -81,6 +81,7 @@ ROUTINES = {
     "improve": ("improve", "audit", "/coding:improve", True),
 }
 DEPLOY_PROMPT = "/coding:qa gate deploy"
+DEPLOYED_TAG = "factory-staging-deployed"
 STALE_DAYS = 7
 CLEANUP_MAX = 50
 ITEM_LABEL = re.compile(r"^factory:(pr|revert-pr|plan|h|runs|shadow-level):[A-Za-z0-9+._-]+$")
@@ -308,10 +309,10 @@ class Env:
     def uid(self) -> int:
         return os.getuid()
 
-    def exchange(self, main: str, root: str, names: list[str], probe: bool = False, pinned: bool = False) -> str:
+    def exchange(self, main: str, root: str, names: list[str], probe: bool = False, pinned: str | None = None) -> str:
         """A directory the step runner reads its input from and writes its output to.
-        pinned: the step's origin is a bundle of origin/<main> (as <main>) and the tags,
-        so it sees exactly the head the engine checked."""
+        pinned: the last recorded staging deploy; the step's origin is then a bundle of origin/<main>
+        (as <main>) and DEPLOYED_TAG at that commit, so it sees exactly the head the engine checked."""
         url = "" if probe else self.git("remote", "get-url", "origin").strip()
         if re.match(r"^https?://[^/]*@", url):
             raise Stop("stop-condition", "origin's URL carries credentials; use an https URL without them and a credential helper")
@@ -323,7 +324,7 @@ class Env:
             Path(place, "in", "main").write_text(main + "\n", encoding="utf-8")
             if pinned:
                 url = os.path.join(place, "in", "origin.bundle")
-                self.pin_origin(main, url)
+                self.pin_origin(main, url, pinned)
             Path(place, "in", "remote").write_text(url + "\n", encoding="utf-8")
             Path(place, "in", "plan-dirs").write_text("".join(n + "\n" for n in names), encoding="utf-8")
             for name in names:
@@ -336,13 +337,17 @@ class Env:
                     os.chmod(os.path.join(dirpath, name), 0o660)
         return place
 
-    def pin_origin(self, main: str, path: str) -> None:
-        """Bundle origin/<main> as refs/heads/<main>, with every tag, through a bare repository the engine owns."""
+    def pin_origin(self, main: str, path: str, since: str) -> None:
+        """Bundle origin/<main> as refs/heads/<main> and one annotated tag, DEPLOYED_TAG, at since, through a
+        bare repository the engine owns: qa gate takes that tag as its since-ref, and no tag a step pushed."""
         bare = tempfile.mkdtemp(prefix="factory-origin-")
         try:
             self.git("init", "-q", "--bare", bare)
             self.git("-C", bare, "fetch", "-q", "--no-tags", os.path.abspath("."),
-                     f"+refs/remotes/origin/{main}:refs/heads/{main}", "+refs/tags/*:refs/tags/*")
+                     f"+refs/remotes/origin/{main}:refs/heads/{main}")
+            self.git("-C", bare, "-c", "user.name=coding-factory", "-c", "user.email=coding-factory@localhost",
+                     "-c", "tag.gpgSign=false", "tag", "-a", "-m", "the last staging deploy the factory recorded",
+                     DEPLOYED_TAG, since)
             self.git("-C", bare, "bundle", "create", "-q", path, "--all")
         finally:
             shutil.rmtree(bare, ignore_errors=True)
@@ -703,6 +708,7 @@ ADVANCE = {
     ("prove", "proving", "DOCUMENTED-LIMITATION"): "pr-open",
 }
 RETRY_VERDICTS = {("plan", "reviewing", "REVISE"), ("issue", "accepting", "FLAKY-ONLY")}
+NA_VETTING = {("qa", "main"), ("review-plan", "-"), ("reconcile-plans", "-")}  # the steps whose contract row allows n/a
 ESCALATE_OK = {("plan", "reconciling", "RECONCILED", "needs-decision")}
 
 
@@ -718,7 +724,7 @@ def decide(item: Item, block: dict | None, step_runs: int) -> tuple[str, str]:
             return "escalate", "cap-reached"
         return "retry", ""
     escalate_ok = block["escalate"] == "none" or key + (block["escalate"],) in ESCALATE_OK
-    vetted = block["vetting"] == "vetted" or (block["vetting"] == "n/a" and (item.kind, item.state) != ("issue", "resolving"))
+    vetted = block["vetting"] == "vetted" or (block["vetting"] == "n/a" and (block["skill"], block["mode"]) in NA_VETTING)
     if key in ADVANCE and escalate_ok and vetted:
         return "advance", ADVANCE[key]
     return "escalate", block["escalate"] if block["escalate"] != "none" else "needs-decision"
@@ -849,10 +855,8 @@ class Tick:
             result = ("Result: skill `{skill}`, mode `{mode}`, verdict `{verdict}`, vetting `{vetting}`, "
                       "escalate `{escalate}`.").format(**block)
         mentions = " ".join(f"@{m}" for m in self.policy["maintainers"])
-        text = (f"The factory stopped this item at step `{step}` and needs a person.\n\n"
-                f"Step: `{prompt}`.\n{result}\n\nWhy: `{reason}`. To unblock: {UNBLOCK[reason]}\n\n"
-                + (f"{extra}\n\n" if extra else "")
-                + "Remove the `factory:needs-human` label to let the factory run this step again.\n\n"
+        text = ("The factory stopped this item and needs a person. Why it stopped is in the factory's log on its host.\n\n"
+                "Remove the `factory:needs-human` label to let the factory run this step again.\n\n"
                 f"{mentions}\n")
         self.comment(item.number, text)
         drop = [l for l in ("factory:claimed", "factory:merging") if l not in keep]
@@ -866,7 +870,8 @@ class Tick:
             self.env.forge(*args)
         except Stop:
             self.notes.append(f"issue {item.number}: could not assign the maintainers")
-        self.notes.append(f"issue {item.number}: escalated ({reason})")
+        self.notes.append(f"issue {item.number}: escalated ({reason}) at step `{step}`: `{prompt}`. {result} "
+                          f"To unblock: {UNBLOCK[reason]}" + (f" {extra}" if extra else ""))
         if mark:
             self.escalated = reason
 
@@ -883,8 +888,8 @@ class Tick:
         text = WAIT[why].format(value)
         self.notes.append(f"issue {item.number}: waits for a person: {text}")
         if notify and not item.flag("waiting"):
-            self.comment(item.number, f"The factory will not merge pull request #{item.pr} itself: {text}. "
-                                      f"A person reviews and merges it.\n\n{' '.join('@' + m for m in self.policy['maintainers'])}\n")
+            self.comment(item.number, f"The factory will not merge pull request #{item.pr} itself; why is in the factory's "
+                                      f"log on its host. A person reviews and merges it.\n\n{' '.join('@' + m for m in self.policy['maintainers'])}\n")
             self.relabel(item, ["factory:waiting"], [])
 
     # -- the tick -------------------------------------------------------
@@ -1156,14 +1161,15 @@ class Tick:
         """Advance a pr-open item whose pull request a person merged or closed."""
         view = self.env.forge("pr", "view", item.pr, "--repo", self.ctx["repo"])
         if view.get("merged"):
-            if item.flag("merging"):
-                if (view.get("head_sha") == item.head
-                        and (str(item.number), item.pr, view.get("head_sha")) not in self.env.merge_intents(self.git_dir)):
+            intent = (str(item.number), item.pr, view.get("head_sha")) in self.env.merge_intents(self.git_dir)
+            if item.flag("merging") or intent:
+                if view.get("head_sha") == item.head and not intent:
                     self.escalate(item, "needs-decision", f"merge pull request {item.pr}: merged, but the workspace recorded no intent to merge it", None, mark=False)
                     return True
                 if view.get("head_sha") == item.head:
-                    if SHA1.match(view.get("merge_commit") or ""):
-                        self.env.record_merge(self.git_dir, view["merge_commit"], item.number, "merge")
+                    merge = view.get("merge_commit") or ""
+                    if SHA1.match(merge) and merge not in self.env.merge_records(self.git_dir):
+                        self.env.record_merge(self.git_dir, merge, item.number, "merge")
                     self.relabel(item, ["factory:merged-by-factory"], ["factory:merging"])
                     self.set_state(item, "accepting")
                     self.notes.append(f"issue {item.number}: pull request {item.pr} found merged at the classified head; now accepting")
@@ -1294,7 +1300,7 @@ class Tick:
             self.set_state(item, "accepting")
             self.notes.append(f"issue {item.number}: merged pull request {item.pr} at {sha[:12]}")
             return {"verdict": "STEPPED", "artifacts": artifacts}
-        if not view.get("merged"):
+        if not view.get("merged") and (view.get("state") != "open" or view.get("head_sha") != sha):
             self.env.drop_merge_intent(self.git_dir, item.number, item.pr, sha)
         if view.get("merged"):
             if refused is None:
@@ -1420,6 +1426,8 @@ class Tick:
             if not re.match(r"^DONE\b.*\bmerged\b", status):
                 raise Stop("needs-decision", "reconcile-plans did not record this plan as done and merged")
         elif (item.kind, state) == ("prove", "proving"):
+            if self.isolated:
+                raise Stop("not-run", "a proving step's delivery is in its own clone, which the engine does not fetch yet")
             paths = [t[5:] for t in typed if t.startswith("path:")]
             if not paths or not all(DELIVERABLE.match(p) for p in paths):
                 raise Stop("stop-condition", "verify-formal delivered no path, or a path outside verification/ and verify skills")
@@ -1459,11 +1467,10 @@ class Tick:
     def on_failure(self, item: Item, state: str, block: dict | None) -> str | None:
         if (item.kind, state) != ("issue", "accepting") or block is None or block["verdict"] not in ("REJECT", "RED"):
             return
-        why = "qa accept rejected" if block["verdict"] == "REJECT" else "qa main found the default branch red at the merge of"
         self.env.record_rejected(self.git_dir, item.number, self.recorded_merge(item) or "-")
         self.relabel(item, ["factory:accept-failed"], [])
-        if block["verdict"] == "RED" and not (self.docs and f"sha:{self.docs[1]}" in block["artifacts"].split(" ")):
-            return "No revert pull request was opened: qa main did not report the merge commit it was asked to check."
+        if block["verdict"] == "RED":
+            return "No revert pull request was opened: qa main found the default branch red after a docs-only change; a person decides."
         if not item.pr:
             return
         view = self.env.forge("pr", "view", item.pr, "--repo", self.ctx["repo"])
@@ -1487,8 +1494,8 @@ class Tick:
             return "No revert pull request was opened: the merge has a shape the factory does not revert."
         self.env.git("-C", work, "switch", "-q", "--discard-changes", "-C", branch, f"origin/{self.ctx['main']}")
         self.env.git("-C", work, *revert)
-        self.open_pr(item, branch, f"Revert pull request #{item.pr} ({why} issue #{item.number})",
-                     f"{why} issue #{item.number} after the factory merged #{item.pr}. "
+        self.open_pr(item, branch, f"Revert pull request #{item.pr} (qa accept rejected issue #{item.number})",
+                     f"qa accept rejected issue #{item.number} after the factory merged #{item.pr}. "
                      "This revert was opened by coding:factory; a person decides whether to merge it.\n",
                      label="revert-pr")
 
@@ -1680,8 +1687,7 @@ def run_deploy(env: Env) -> tuple[str, int]:
     if state is not None and state[0] == "held" and state[1] == head:
         return hold(env, tick.git_dir, head, "qa gate did not deploy this head; the next run waits for main to move")
     probe(env, runner, "FACTORY_DEPLOY_RUNNER")
-    env.git("fetch", "-q", "origin", "+refs/tags/*:refs/tags/*")
-    place = env.exchange(tick.ctx["main"], tick.root, [], pinned=True)
+    place = env.exchange(tick.ctx["main"], tick.root, [], pinned=last)
     try:
         env.record_deploy_state(tick.git_dir, ("failed", head, env.now()))
         text, _cost = env.drive(DEPLOY_PROMPT, tick.policy["usd-per-step"], place, runner=runner)

@@ -413,7 +413,8 @@ class FactoryTest(unittest.TestCase):
 
     def tick(self, env):
         self.addCleanup(env.tmp.cleanup)
-        return factory.cmd_tick(env)
+        self.out = factory.cmd_tick(env)
+        return self.out
 
     def last_block(self, out):
         lines = out.splitlines()
@@ -509,8 +510,11 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertIn("factory:needs-human", env.labels(7))
         self.assertEqual(env.assignees[7], ["octo"])
-        self.assertIn("@octo", env.comments[7][0])
-        self.assertNotIn("```", env.comments[7][0])
+        self.assertEqual(env.comments[7], ["The factory stopped this item and needs a person. Why it stopped is in the "
+                                           "factory's log on its host.\n\nRemove the `factory:needs-human` label to let the "
+                                           "factory run this step again.\n\n@octo\n"])
+        self.assertIn("issue 7: escalated (needs-decision) at step `resolving`: `/coding:resolve-issue 7`. Result: skill "
+                      "`resolve-issue`, mode `fix`, verdict `PR-OPEN`, vetting `unvetted`, escalate `none`.", self.out)
         comment = next(i for i, c in enumerate(env.calls) if c[:2] == ("forge", "issue") and c[2] == "comment")
         labelled = next(i for i, c in enumerate(env.calls) if c[:3] == ("forge", "issue", "edit") and "factory:needs-human" in c)
         self.assertLess(comment, labelled)
@@ -522,6 +526,26 @@ class FactoryTest(unittest.TestCase):
                               replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31", vetting=vetting)])
                 self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
                 self.assertNotIn("factory:state:pr-open", env.labels(7))
+
+    def test_vetting_n_a_only_where_the_contract_allows_it(self):
+        cases = (
+            ([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31")],
+             block("qa", "accept", "ACCEPT", "sha:" + SHA + " issue:7", vetting="n/a") + "QA-VERDICT: accept ACCEPT " + SHA + "\n", 7),
+            ([issue(9, "factory:plan", "factory:plan:036", "factory:state:executing")],
+             block("execute-plan", "execute", "APPROVE", "plan:036 branch:advisor/036-x", vetting="n/a"), 9),
+        )
+        for issues, reply, number in cases:
+            with self.subTest(step=reply.split("skill: ", 1)[1].split("\n", 1)[0]):
+                env = FakeEnv(issues, prs={"31": pr(merged=True, state="merged")}, replies=[reply])
+                state = env.item(number)["state"]
+                self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+                self.assertEqual(env.item(number)["state"], state)
+        env = FakeEnv([issue(9, "factory:plan", "factory:plan:036", "factory:state:reconciling")],
+                      replies=[block("reconcile-plans", "-", "RECONCILED", "plan:036", vetting="n/a")])
+        Path(env.root, "plans").mkdir()
+        Path(env.root, "plans", "README.md").write_text("| 036 | x | P1 | S | - | DONE merged `abc1234` | - |\n")
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.item(9)["state"], "accepting")
 
     def test_escalation_survives_a_failed_assignment(self):
         env = FakeEnv([issue(7, "factory:issue")],
@@ -639,7 +663,7 @@ class FactoryTest(unittest.TestCase):
         env = FakeEnv([pr_open()], prs={"31": pr()}, numstat="", raw="")
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertIn("factory:needs-human", env.labels(7))
-        self.assertIn("Why: `needs-decision`", env.comments[7][-1])
+        self.assertIn("issue 7: escalated (needs-decision)", self.out)
         self.assertEqual(env.merges, [])
 
     def test_refused_merge_rebases_once_then_escalates(self):
@@ -667,6 +691,10 @@ class FactoryTest(unittest.TestCase):
         env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertNotIn("factory:rebase", env.labels(7))
+        self.assertEqual(env.intents, {("7", "31", SHA)})
+        env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)
+        env.on_merge = lambda: env.prs["31"].update(state="closed")
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertEqual(env.intents, set())
         env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)
         env.on_merge = lambda: env.prs["31"].update(head_sha="9" * 40)
@@ -726,8 +754,9 @@ class FactoryTest(unittest.TestCase):
         self.tick(env)
         self.tick(env)
         self.assertEqual(len(env.comments[7]), 1)
-        self.assertIn("will not merge pull request #31", env.comments[7][0])
-        self.assertIn("@octo", env.comments[7][0])
+        self.assertEqual(env.comments[7], ["The factory will not merge pull request #31 itself; why is in the factory's "
+                                           "log on its host. A person reviews and merges it.\n\n@octo\n"])
+        self.assertIn("issue 7: waits for a person: the repository's `## Factory` policy gives this change the effective level `pr`", self.out)
         self.assertIn("factory:waiting", env.labels(7))
         env.prs["31"].update(merged=True, state="merged")
         self.tick(env)
@@ -740,7 +769,7 @@ class FactoryTest(unittest.TestCase):
     def test_crash_during_merge_keeps_merging_until_a_person_decides(self):
         env = FakeEnv([pr_open(7, HEAD, "factory:claimed", "factory:merging")], prs={"31": pr(merged=True, state="merged", sha="b" * 40)})
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
-        self.assertIn("did not record the outcome", env.comments[7][0])
+        self.assertIn("did not record the outcome", self.out)
         self.assertIn("factory:merging", env.labels(7))
         self.assertNotIn("factory:claimed", env.labels(7))
         env.issues[7]["labels"].remove("factory:needs-human")
@@ -777,7 +806,7 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("factory:needs-human", env.labels(7))
         self.assertIn("factory:merged-by-factory", env.labels(7))
         self.assertNotIn("factory:state:accepting", env.labels(7))
-        self.assertIn("did not classify", env.comments[7][0])
+        self.assertIn("did not classify", self.out)
 
     def test_found_merged_at_the_classified_head_moves_on(self):
         env = FakeEnv([pr_open(7, HEAD, "factory:merging")], prs={"31": pr(merged=True, state="merged", merge_commit="e" * 40)},
@@ -791,12 +820,43 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(env.comments, {})
         self.assertEqual(env.merge_log, [("e" * 40, 7, "merge")])
 
+    def test_a_merge_that_lands_after_a_refused_call_is_the_factorys(self):
+        env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertEqual(env.intents, {("7", "31", SHA)})
+        env.issues[7]["labels"].remove("factory:needs-human")
+        env.events[7] = [escalated(env.clock), unlabelled("octo", env.clock + 60)]
+        env.prs["31"].update(merged=True, state="merged", merge_commit="e" * 40)
+        env.clock += 120
+        self.tick(env)
+        self.assertEqual(env.merge_log, [("e" * 40, 7, "merge")])
+        self.assertEqual(env.item(7)["state"], "accepting")
+        self.assertIn("merged-by-factory", env.item(7)["flags"])
+        self.assertNotIn("merged by a person", self.out)
+
+    def test_recovery_never_overwrites_a_merge_record(self):
+        env = FakeEnv([pr_open(7, HEAD, "factory:merging")], prs={"31": pr(merged=True, state="merged", merge_commit="e" * 40)})
+        env.intents.add(("7", "31", SHA))
+        env.merge_log = [("e" * 40, 7, "merge+staging")]
+        self.tick(env)
+        self.assertEqual(env.item(7)["state"], "accepting")
+        self.assertEqual(env.merge_log, [("e" * 40, 7, "merge+staging")])
+
+    def test_an_intent_at_another_head_does_not_claim_a_persons_merge(self):
+        env = FakeEnv([pr_open(7, "factory:h:" + "9" * 40)],
+                      prs={"31": pr(merged=True, state="merged", sha="9" * 40, merge_commit="e" * 40)})
+        env.intents.add(("7", "31", SHA))
+        self.tick(env)
+        self.assertEqual(env.merge_log, [])
+        self.assertNotIn("merged-by-factory", env.item(7)["flags"])
+        self.assertIn("merged by a person", self.out)
+
     def test_crash_recovery_needs_the_merge_intent(self):
         env = FakeEnv([pr_open(7, HEAD, "factory:merging")], prs={"31": pr(merged=True, state="merged", merge_commit="e" * 40)})
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertIn("factory:needs-human", env.labels(7))
         self.assertEqual(env.merge_log, [])
-        self.assertIn("recorded no intent", env.comments[7][0])
+        self.assertIn("recorded no intent", self.out)
         env = FakeEnv([pr_open()], prs={"31": pr()})
         self.outcome(env)
         self.assertEqual(env.intents, {("7", "31", SHA)})
@@ -991,7 +1051,7 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertIn("factory:accept-failed", env.labels(7))
         self.assertEqual(env.created_prs, [])
-        self.assertIn("qa main did not report the merge commit", env.comments[7][0])
+        self.assertIn("No revert pull request was opened", self.out)
         env = self.docs_env("GREEN", reported="9" * 40)
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertNotIn("factory:state:done", env.labels(7))
@@ -999,11 +1059,11 @@ class FactoryTest(unittest.TestCase):
         env = self.docs_env("RED", labels=("factory:merged-by-factory",), commits=["c"])
         env.merge_log = [(MERGE, 7, "merge")]
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
-        labels = env.labels(7)
-        self.assertIn("factory:accept-failed", labels)
-        self.assertIn("factory:revert-pr:90", labels)
-        self.assertIn(("git", "revert", "--no-edit", "-m", "1", MERGE), env.calls)
-        self.assertIn("qa main found the default branch red", env.created_prs[0][env.created_prs[0].index("--title") + 1])
+        self.assertIn("factory:accept-failed", env.labels(7))
+        self.assertEqual(env.rejected_log, [("7", MERGE)])
+        self.assertEqual(env.created_prs, [])
+        self.assertFalse(any(c[:2] == ("git", "revert") for c in env.calls))
+        self.assertIn("qa main found the default branch red after a docs-only change; a person decides", self.out)
 
     def test_reject_after_factory_merge_opens_revert(self):
         env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31", "factory:merged-by-factory")],
@@ -1031,7 +1091,7 @@ class FactoryTest(unittest.TestCase):
         env = FakeEnv([issue(7, *labels)], prs={"31": pr(merged=True, state="merged")}, replies=[reply])
         self.tick(env)
         self.assertEqual(env.created_prs, [])
-        self.assertIn("No revert pull request was opened", env.comments[7][0])
+        self.assertIn("No revert pull request was opened", self.out)
 
     def test_the_merge_record_decides_who_merged(self):
         reply = block("qa", "accept", "REJECT", "sha:" + SHA) + "QA-VERDICT: accept REJECT " + SHA + "\n"
@@ -1042,12 +1102,12 @@ class FactoryTest(unittest.TestCase):
                 env.merge_log = list(log)
                 self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
                 self.assertEqual(env.created_prs, [])
-                self.assertIn("merge record", env.comments[7][0])
+                self.assertIn("merge record", self.out)
         env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31")],
                       prs={"31": pr(merged=True, state="merged", merge_commit="b" * 40)}, replies=[reply])
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertEqual(env.created_prs, [])
-        self.assertNotIn("merge record", env.comments[7][0])
+        self.assertNotIn("merge record", self.out)
         env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting")], replies=[reply])
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertNotIn(("forge", "pr", "view", None, "--repo", "github.com/acme/w"), env.calls)
@@ -1182,6 +1242,12 @@ class FactoryTest(unittest.TestCase):
             block("verify-formal", "create", "HOLDS", "path:verification/tokens", kind="concurrency").split("\n")[3:13]))
         self.assertEqual(len(env.created_prs), 1)
         self.assertIn(("git", "switch", "-q", "-C", "factory/prove-5"), env.calls)
+        tick.isolated, env.calls = True, []  # under a runner the delivered files are in the step's own clone
+        with self.assertRaises(factory.Stop) as stop:
+            tick.after(item, "proving", factory.rb.parse_block(
+                block("verify-formal", "create", "HOLDS", "path:verification/tokens", kind="concurrency").split("\n")[3:13]))
+        self.assertEqual(stop.exception.reason, "not-run")
+        self.assertEqual((len(env.created_prs), [c for c in env.calls if c[0] == "git"]), (1, []))
 
     def test_triage_never_proves(self):
         item = factory.Item(issue(3, "factory:issue", "factory:kind:concurrency", "severity:high"))
@@ -1352,7 +1418,7 @@ class FactoryTest(unittest.TestCase):
                 entry = env.item(7) or {}
                 self.assertEqual((entry.get("escalated"), entry.get("flags")), (int(env.clock), set(flags) - {"claimed"}))
                 self.assertEqual(len(env.comments.get(7, [])), 1)
-                self.assertIn("could not show this issue", env.comments[7][0])
+                self.assertIn("could not show this issue", self.out)
                 self.assertFalse([c for c in env.calls if c[1:3] in (("pr", "merge"), ("pr", "view"))])
                 self.assertEqual(env.intents, {(7, "31", HEAD[len("factory:h:"):])})
         env = FakeEnv([issue(5, "factory:issue"), issue(7)], replies=[reply])
@@ -1468,7 +1534,7 @@ class FactoryTest(unittest.TestCase):
         env.merge_log = [("b" * 40, 7, "merge")]
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertEqual(env.accepted_log, set())
-        self.assertIn("another merge than the one the workspace recorded", env.comments[7][0])
+        self.assertIn("another merge than the one the workspace recorded", self.out)
         env = self.docs_env("RED", labels=("factory:merged-by-factory",), commits=["c"])
         env.merge_log = [(MERGE, 7, "merge")]
         self.outcome(env)
@@ -1506,7 +1572,7 @@ class FactoryTest(unittest.TestCase):
                 env = FakeEnv([issue(4, *labels)])
                 self.assertEqual(self.outcome(env), ("ESCALATED", "stop-condition"))
                 self.assertNotIn("evil", env.comments[4][0])
-                self.assertIn(f"at step `{step}`", env.comments[4][0])
+                self.assertIn(f"at step `{step}`", self.out)
                 self.assertIsNotNone((env.item(4) or {}).get("escalated"))
                 self.assertEqual(env.prompts, [])
 
@@ -1527,7 +1593,7 @@ class FactoryTest(unittest.TestCase):
         env = FakeEnv([dict(pr_open(), state="closed")], prs={"31": pr()})
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertEqual(env.merges, [])
-        self.assertIn("its issue is closed", env.comments[7][0])
+        self.assertIn("its issue is closed", self.out)
 
     def test_closed_new_items_do_not_start(self):
         env = FakeEnv([issue(2, "factory:issue", state="closed")])
@@ -1748,7 +1814,8 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(env.deployed_sha, SHA)
         self.assertIn(("git", "rev-list", "--first-parent", f"{'f' * 40}..origin/main"), env.calls)
         self.assertEqual(remotes, [(remotes[0][0], os.path.join(remotes[0][0], "in", "origin.bundle"))])
-        self.assertIn(("git", "fetch", "-q", "origin", "+refs/tags/*:refs/tags/*"), env.calls)
+        self.assertFalse(any("refs/tags" in " ".join(c) for c in env.calls if c[:2] == ("git", "fetch")))
+        self.assertEqual([c[-2:] for c in env.calls if "tag" in c[:8]], [(factory.DEPLOYED_TAG, "f" * 40)])
         self.assertIn(("probe", "deploy-runner"), env.calls)
         self.assertIsNone(env.deploy_log)
         self.assertEqual(env.exchange_removals, [(remotes[0][0], ["deploy-runner"])])
@@ -2234,7 +2301,7 @@ class HostTest(unittest.TestCase):
             with mock.patch.object(factory.Env, "git_version", return_value=(2, 46)):
                 self.assertIsNone(factory.Env().driver_problem())
 
-    def test_deploy_origin_is_the_checked_head_with_its_tags(self):
+    def test_deploy_origin_is_the_checked_head_and_the_last_deploy(self):
         if shutil.which("git") is None:
             self.skipTest("git is not installed")
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, dict(GIT_ENV, FACTORY_EXCHANGE_DIR=tmp)):
@@ -2253,15 +2320,21 @@ class HostTest(unittest.TestCase):
             old = os.getcwd()
             os.chdir(repo)
             self.addCleanup(os.chdir, old)
-            place = factory.Env().exchange("main", str(repo), [], pinned=True)
+            last = subprocess.run(["git", "-C", str(repo), "rev-parse", "v1^{commit}"], capture_output=True, text=True).stdout.strip()
+            place = factory.Env().exchange("main", str(repo), [], pinned=last)
             remote = Path(place, "in", "remote").read_text().strip()
             self.assertEqual(remote, str(Path(place, "in", "origin.bundle")))
             refs = subprocess.run(["git", "ls-remote", remote], capture_output=True, text=True, check=True).stdout
             checked = subprocess.run(["git", "-C", str(repo), "rev-parse", "origin/main"], capture_output=True, text=True).stdout.strip()
-            tag = subprocess.run(["git", "-C", str(repo), "rev-parse", "refs/tags/v1"], capture_output=True, text=True).stdout.strip()
             self.assertIn(f"{checked}\trefs/heads/main", refs)
-            self.assertIn(f"{tag}\trefs/tags/v1", refs)
-            self.assertNotIn("refs/remotes/", refs)
+            self.assertEqual(sorted(l.split("\t")[1] for l in refs.splitlines()),
+                             ["refs/heads/main", f"refs/tags/{factory.DEPLOYED_TAG}"])
+            clone = Path(tmp, "clone")
+            subprocess.run(["git", "clone", "-q", "--bare", remote, str(clone)], check=True, capture_output=True)
+            tag = f"refs/tags/{factory.DEPLOYED_TAG}"
+            show = [subprocess.run(["git", "-C", str(clone), *args], capture_output=True, text=True).stdout.strip()
+                    for args in (["cat-file", "-t", tag], ["rev-parse", tag + "^{commit}"])]
+            self.assertEqual(show, ["tag", last])  # an annotated tag, so qa gate's describe takes it as its since-ref
 
     def test_step_runner_runs_the_step_in_its_own_clone(self):
         if shutil.which("git") is None:

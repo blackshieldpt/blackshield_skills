@@ -184,6 +184,26 @@ class FactoryDocsTest(unittest.TestCase):
         self.assertIn("and any tick whose environment holds `FACTORY_MERGE_TOKEN`, also needs `FACTORY_STEP_RUNNER`", skill)
         self.assertIn("Only their label events count", flat(read(SHARED_POLICY)))
 
+    def test_comments_reverts_and_deploys_are_documented(self):
+        states, runtime = flat(read(STATES)), flat(read(RUNTIME))
+        for sentence in (
+                "the item gets one comment that says it needs a person and mentions the maintainers, and nothing about why",
+                "that says the factory will not merge it (why is in the tick's report only)",
+                "but opens no revert pull request and escalates with `needs-decision`",
+                "or `n/a` for the steps whose row in the result contract allows it (`qa main`, `review-plan`, `reconcile-plans`)",
+                "keeps its line in `factory-merge-intents` while the pull request is open at that head",
+                "or while the engine's intent to merge it at that head is still recorded",
+                "unless that merge commit is already recorded there (a record is never overwritten)",
+                "The delivery of a proving step that ran through `FACTORY_STEP_RUNNER` is refused with `not-run`"):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, states)
+        for sentence in (
+                f"one annotated tag, `{factory.DEPLOYED_TAG}`, at the last recorded staging deploy, and of no other tag",
+                "An item whose record of the merge disagrees with `factory-merges` does not stop the tick"):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, runtime)
+        self.assertNotIn("record of the merge disagrees with `factory-merges`, a runner", runtime)
+
     def test_triage_never_proves(self):
         triage = flat(read(STATES)).split("## Triage", 1)[1].split("## Retries", 1)[0]
         self.assertIn("always answers no-prove", triage)
