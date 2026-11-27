@@ -68,8 +68,8 @@ Write a script to the scratchpad directory, outside the worktree.
 - First, look for a PR number in the culprit's own message: `(#N)`, `Merge pull request #N`, `Reviewed-on: …/pulls/N`. Verify it with `python3 -I "$F" pr view N --repo "$REPO"`: its `merge_commit` must equal the culprit. A failed `pr view` rejects only that candidate; only a failed `repo` or `pr list` skips attribution.
 - Failing that, match the culprit SHA against `merge_commit` in `python3 -I "$F" pr list --repo "$REPO" --state merged --limit 200`.
 - Failing that (an earlier commit of a rebase merge), walk forward with `git rev-list --reverse --first-parent --ancestry-path <culprit>..<sha>` to the first commit that equals some PR's `merge_commit`, and read that PR with `python3 -I "$F" pr view N --repo "$REPO"`: `pr list` records always carry `commit_messages: []`, so the checks below use the `pr view` output; if that `pr view` fails, report the bare commit. Attribute the culprit to that PR only when all of these hold:
-  - that `merge_commit` has one parent (a rebase or fast-forward landing; squash and true merges never land their own commits on the first-parent line);
-  - every first-parent commit from C through `merge_commit` matches, in order, the last entries of its `commit_messages`, compared after stripping whitespace;
+  - that `merge_commit` has one parent (a rebase or linear fast-forward landing: a squash lands one new commit, a true merge keeps the PR's commits off the first-parent line, and a fast-forward of a PR whose tip is a merge commit has two parents, so its earlier commits are reported as bare commits);
+  - every first-parent commit from C through `merge_commit` matches, in order, the last entries of its `commit_messages`, comparing first lines: the first line of `git log -1 --format=%B <commit>` against the first line of the entry, each with leading and trailing whitespace removed (a mismatch only reports the bare commit);
   - the PR has from 1 to 99 `commit_messages` (the adapter truncates at 100).
 - Otherwise report the bare commit: a direct push, a bot commit, or a PR outside the window. --file never files against a bare commit.
 

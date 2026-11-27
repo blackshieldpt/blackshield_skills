@@ -114,7 +114,7 @@ class QaSkillTest(unittest.TestCase):
         )
         self.assertIn(
             "isolated: yes and version count only when they are also declared "
-            "at the first parent of the merge point",
+            "at the pre-change baseline (the first-parent rule: see Pre-change baseline)",
             self.skill,
         )
         self.assertIn("A version command that reads git or the worktree does not count.", self.skill)
@@ -245,11 +245,12 @@ class QaSkillTest(unittest.TestCase):
             "Suite, setup and channel commands must not target a deployed environment; "
             "only the deploy steps may.",
             "The variables named in deploy-env in the rules at the ref under test, in accept also "
-            "at the channel baseline when it is known, in main also at its own `<since-ref>` "
+            "at the pre-change baseline (without one, accept runs no rule command), in main "
+            "also at its own `<since-ref>` "
             "(post-merge.md §1), and in gate also at the gate's <since-ref>, are unset for every "
             "command except the five deploy steps; gate applies that set to the main run it "
             "starts.",
-            'When accept\'s channel baseline is unknown, or main\'s `<since-ref>` names no '
+            'When main\'s `<since-ref>` names no '
             'commit or equals `<sha>`, the report says "deploy-env read at the ref under test '
             'only".',
         ):
@@ -438,9 +439,8 @@ class QaSkillTest(unittest.TestCase):
             'channel are NOT RUN with the reason "no `url` in project rules"',
             "Declared channels run from a second disposable detached worktree",
             'A channel not declared there is NOT RUN ("channel not declared before the change");',
-            "the merge point's first parent when it has two parents (for a plan SHA too)",
-            "`<merge point>~<count>` where `<count>` is the number of the PR's `commit_messages`",
-            'declared channels are NOT RUN ("channel baseline unknown")',
+            "declared channels come from the channel baseline, which is the pre-change baseline "
+            "(see Pre-change baseline).",
             "The channel's rule line, its doc and the `setup` run there are all read at the "
             "baseline.",
             '("channel setup failed")',
@@ -549,25 +549,20 @@ class QaSkillTest(unittest.TestCase):
         self.assertIn(
             "Whichever PR you test, read it with `python3 -I \"$F\" pr view <number> --repo "
             "\"$REPO\"` and "
-            "take its `commit_messages` from that output: `pr list` records always carry "
-            "`commit_messages: []`, and SKILL.md's channel baseline and first-parent rule need "
-            "the PR's real list.",
+            "take its `commits` and `commit_messages` from that output: `pr list` records always "
+            "carry empty lists, and SKILL.md's pre-change baseline needs the PR's real ones.",
             self.acceptance,
         )
         self.assertLess(
             self.acceptance.index("Whichever PR you test, read it with"),
-            self.acceptance.index("With none, ask the user for the ref"),
+            self.acceptance.index("With none, ask the user for the PR that landed the change"),
         )
         self.assertIn(
-            "the number of the PR's `commit_messages` as `pr view` returns them, if that is "
-            "from 1 to 99.",
+            "the number of the PR's `commit_messages` as `pr view` returns them, when that "
+            "commit exists and is usable, else B if it is usable.",
             self.skill,
         )
         self.assertNotIn("`commit_messages`, if that is under 100.", self.skill)
-        self.assertIn(
-            "It also cannot be found when the PR has no `commit_messages`, or when",
-            self.skill,
-        )
 
     def test_accept_lists_other_worktrees(self) -> None:
         self.assertIn(

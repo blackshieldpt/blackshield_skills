@@ -143,8 +143,9 @@ flowchart TD
   ACCEPT, and for GREEN or GO whenever the skill starts the app for a suite; it must ask the
   running app which build it serves (not git). `isolated: yes` declares that the app touches no
   shared database, email or webhook, and state-changing requests need it. Neither counts when
-  the change under test added it: `accept` needs each at the first parent of the merge point
-  (else `isolated: yes` never counts), and `main` needs the same `version` at its `<since-ref>`
+  the change under test added it: `accept` needs each at the commit before the change (for a
+  plan, one derived from its planned-at commit; `isolated: yes` never counts for a plan), and without one
+  `accept` runs nothing and is INCONCLUSIVE; `main` needs the same `version` at its `<since-ref>`
   (under `gate`, the gate's). Every report ends with
   one `QA-VERDICT: <mode> <verdict> <sha>` line. Drivers read only the last non-empty line and
   treat as success only ACCEPT for `accept`, GREEN for `main`, and GO or DEPLOYED for `gate`
