@@ -718,7 +718,9 @@ def _gh_parent(parent: Optional[dict[str, Any]]) -> Optional[str]:
     return f"{login}/{name}" if login and name else None
 
 
-def _gh_issue_list(ctx: Context, state: str, search: Optional[str], limit: int) -> list[dict[str, Any]]:
+def _gh_issue_list(
+    ctx: Context, state: str, search: Optional[str], limit: int, label: Optional[str] = None
+) -> list[dict[str, Any]]:
     args = ["issue", "list"] + _gh_selector(ctx) + [
         "--state",
         state,
@@ -729,6 +731,8 @@ def _gh_issue_list(ctx: Context, state: str, search: Optional[str], limit: int) 
     ]
     if search:
         args += ["--search", search]
+    if label:
+        args += ["--label", label]
     return [_norm_issue_gh(item) for item in _gh_json(args)]
 
 
@@ -763,6 +767,34 @@ def _gh_issue_comment(ctx: Context, number: int, body: str) -> dict[str, Any]:
         + ["--body", body]
     )
     return {"number": number, "commented": True}
+
+
+def _gh_issue_edit(
+    ctx: Context, number: int, add: list[str], remove: list[str], assignees: list[str]
+) -> dict[str, Any]:
+    args = ["issue", "edit", str(number)] + _gh_selector(ctx)
+    for label in add:
+        args += ["--add-label", label]
+    for label in remove:
+        args += ["--remove-label", label]
+    for login in assignees:
+        args += ["--add-assignee", login]
+    run_command(["gh"] + args)
+    issue = _gh_issue_view(ctx, number, with_comments=False)
+    _check_issue_edit(issue, add, remove)
+    return issue
+
+
+def _check_issue_edit(issue: dict[str, Any], add: list[str], remove: list[str]) -> None:
+    labels = issue.get("labels") or []
+    missing = [name for name in add if name not in labels]
+    stuck = [name for name in remove if name in labels]
+    if missing or stuck:
+        raise ForgeError(
+            EXIT_FAILED,
+            "issue edit did not take effect: "
+            + ", ".join([f"{name} not added" for name in missing] + [f"{name} not removed" for name in stuck]),
+        )
 
 
 def _gh_issue_close(ctx: Context, number: int, comment: Optional[str]) -> dict[str, Any]:
@@ -1023,13 +1055,21 @@ def _gitea_repo(ctx: Context) -> dict[str, Any]:
 
 
 def _gitea_issue_list(
-    ctx: Context, state: str, search: Optional[str], limit: int
+    ctx: Context, state: str, search: Optional[str], limit: int, label: Optional[str] = None
 ) -> list[dict[str, Any]]:
     params: dict[str, Any] = {"type": "issues", "state": state}
     if search:
         params["q"] = search
-    items = _paginate(ctx, _repo_path(ctx, "/issues"), params, limit)
-    return [_norm_issue_gitea(item) for item in items]
+    if label:
+        params["labels"] = label
+    items = [_norm_issue_gitea(item) for item in _paginate(ctx, _repo_path(ctx, "/issues"), params, limit)]
+    if label and any(label not in item["labels"] for item in items):
+        # Gitea drops a label name the repository lacks from the filter and lists everything.
+        if label not in {entry.get("name") for entry in _gitea_labels(ctx, 1000)}:
+            return []
+        # The server ignored the filter; a truncated unfiltered page could drop matches.
+        raise ForgeError(EXIT_FAILED, f"the forge ignored the label filter {label}")
+    return items
 
 
 def _gitea_issue_view(ctx: Context, number: int) -> dict[str, Any]:
@@ -1099,6 +1139,32 @@ def _gitea_issue_comment(ctx: Context, number: int, body: str) -> dict[str, Any]
     )
     comment = _norm_comment_gitea(data)
     return {"number": number, "commented": True, "comment": comment}
+
+
+def _gitea_issue_edit(
+    ctx: Context, number: int, add: list[str], remove: list[str], assignees: list[str]
+) -> dict[str, Any]:
+    _require_token(ctx)
+    path = _repo_path(ctx, f"/issues/{number}")
+    current = _http_json(ctx, "GET", path)
+    if add:
+        existing = {label.get("name"): label.get("id") for label in _gitea_labels(ctx, 1000)}
+        for name in add:
+            if name not in existing:
+                raise ForgeError(EXIT_NOT_FOUND, f"label not found: {name} (create it first with label create)")
+        _http_json(ctx, "POST", f"{path}/labels", payload={"labels": [existing[name] for name in add]})
+    if remove:
+        on_issue = {label.get("name"): label.get("id") for label in current.get("labels") or []}
+        for name in remove:
+            if name in on_issue:
+                _http_json(ctx, "DELETE", f"{path}/labels/{on_issue[name]}")
+    if assignees:
+        logins = [a.get("login") for a in current.get("assignees") or [] if a.get("login")]
+        merged = logins + [a for a in assignees if a not in logins]
+        _http_json(ctx, "PATCH", path, payload={"assignees": merged})
+    issue = _norm_issue_gitea(_http_json(ctx, "GET", path))
+    _check_issue_edit(issue, add, remove)
+    return issue
 
 
 def _gitea_issue_close(
@@ -1379,8 +1445,8 @@ def cmd_repo(ctx: Context) -> Any:
 
 def cmd_issue_list(ctx: Context, args: argparse.Namespace) -> Any:
     if ctx.forge == "github":
-        return _gh_issue_list(ctx, args.state, args.search, args.limit)
-    return _gitea_issue_list(ctx, args.state, args.search, args.limit)
+        return _gh_issue_list(ctx, args.state, args.search, args.limit, args.label)
+    return _gitea_issue_list(ctx, args.state, args.search, args.limit, args.label)
 
 
 def cmd_issue_view(ctx: Context, args: argparse.Namespace) -> Any:
@@ -1405,6 +1471,14 @@ def cmd_issue_comment(ctx: Context, args: argparse.Namespace) -> Any:
     if ctx.forge == "github":
         return _gh_issue_comment(ctx, args.number, body)
     return _gitea_issue_comment(ctx, args.number, body)
+
+
+def cmd_issue_edit(ctx: Context, args: argparse.Namespace) -> Any:
+    if not (args.add_label or args.remove_label or args.add_assignee):
+        raise ForgeError(EXIT_USAGE, "issue edit needs --add-label, --remove-label or --add-assignee")
+    if ctx.forge == "github":
+        return _gh_issue_edit(ctx, args.number, args.add_label, args.remove_label, args.add_assignee)
+    return _gitea_issue_edit(ctx, args.number, args.add_label, args.remove_label, args.add_assignee)
 
 
 def cmd_issue_close(ctx: Context, args: argparse.Namespace) -> Any:
@@ -1534,6 +1608,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--state", choices=("all", "open", "closed"), default="open"
     )
     issue_list.add_argument("--search", default=None)
+    issue_list.add_argument("--label", default=None)
 
     issue_view = issue_sub.add_parser("view")
     _add_repo(issue_view)
@@ -1550,6 +1625,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_repo(issue_comment)
     issue_comment.add_argument("number", type=int)
     issue_comment.add_argument("--body-file", required=True)
+
+    issue_edit = issue_sub.add_parser("edit")
+    _add_repo(issue_edit)
+    issue_edit.add_argument("number", type=int)
+    issue_edit.add_argument("--add-label", action="append", default=[])
+    issue_edit.add_argument("--remove-label", action="append", default=[])
+    issue_edit.add_argument("--add-assignee", action="append", default=[])
 
     issue_close = issue_sub.add_parser("close")
     _add_repo(issue_close)
@@ -1642,6 +1724,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
             "view": cmd_issue_view,
             "create": cmd_issue_create,
             "comment": cmd_issue_comment,
+            "edit": cmd_issue_edit,
             "close": cmd_issue_close,
         }[args.issue_command]
         return handler(ctx, args)

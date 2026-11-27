@@ -205,8 +205,9 @@ class QaSkillTest(unittest.TestCase):
         self.assertIn(F_SENTENCE, self.skill)
         self.assertIn("it never runs a forge write", self.skill)
         write = re.compile(
-            r'"\$\{?F\}?" (issue (create|comment|close)|pr (create|edit|comment|merge)|label create)'
+            r'"\$\{?F\}?" (issue (create|comment|close|edit)|pr (create|edit|comment|merge)|label create)'
         )
+        self.assertIsNotNone(write.search('"$F" issue edit 7 --add-label x'))
         for text in [self.skill, *self.refs]:
             self.assertIsNone(write.search(text))
 

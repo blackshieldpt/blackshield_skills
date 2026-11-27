@@ -1709,6 +1709,114 @@ class ForgeAdapterTest(unittest.TestCase):
 
     # -- errors ----------------------------------------------------------
 
+    def test_issue_list_label_filter(self):
+        def gh(cmd):
+            self.assertIn(("--label", "factory:issue"), list(zip(cmd, cmd[1:])))
+            return [{"number": 4, "state": "OPEN", "labels": [{"name": "factory:issue"}]}]
+
+        result = self.invoke(["issue", "list", "--label", "factory:issue", "--state", "all"], gh=gh)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(self.json(result)[0]["labels"], ["factory:issue"])
+        unfiltered = self.invoke(["issue", "list"], gh=lambda cmd: self.assertNotIn("--label", cmd) or [])
+        self.assertEqual(unfiltered.code, 0, unfiltered.err)
+
+        urls = []
+        served = [{"number": 4, "state": "open", "labels": [{"name": "factory:issue"}]}]
+        repo_labels = [{"id": 11, "name": "factory:issue"}]
+
+        def http(method, url, body):
+            urls.append(url)
+            if url.split("?")[0].endswith("/labels"):
+                return repo_labels
+            return served
+
+        result = self.invoke(["issue", "list", "--label", "factory:issue"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertIn("labels=factory%3Aissue", urls[-1])
+        self.assertEqual([issue["number"] for issue in self.json(result)], [4])
+        result = self.invoke(["issue", "list"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertNotIn("labels=", urls[-1])
+        served.append({"number": 5, "state": "open", "labels": [{"name": "bug"}]})
+        ignored = self.invoke(["issue", "list", "--label", "factory:issue"], env=GITEA_ENV, http=http)
+        self.assertEqual(ignored.code, 1)
+        self.assertIn("ignored the label filter", ignored.err)
+        repo_labels.clear()
+        absent = self.invoke(["issue", "list", "--label", "factory:issue"], env=GITEA_ENV, http=http)
+        self.assertEqual((absent.code, self.json(absent) if absent.code == 0 else absent.err), (0, []))
+
+    def test_issue_edit_github(self):
+        sent = []
+        labels = ["factory:state:resolving"]
+
+        def gh(cmd):
+            sent.append(cmd)
+            if cmd[2] == "view":
+                return {"number": 4, "state": "OPEN", "labels": [{"name": name} for name in labels]}
+            return ""
+
+        argv = ["issue", "edit", "4", "--add-label", "factory:state:resolving", "--remove-label",
+                "factory:claimed", "--add-assignee", "octo"]
+        result = self.invoke(argv, gh=gh)
+        self.assertEqual(result.code, 0, result.err)
+        edit = sent[0]
+        self.assertEqual(edit[:3], ["gh", "issue", "edit"])
+        pairs = list(zip(edit, edit[1:]))
+        for pair in (("--add-label", "factory:state:resolving"), ("--remove-label", "factory:claimed"),
+                     ("--add-assignee", "octo")):
+            self.assertIn(pair, pairs)
+        self.assertEqual(self.json(result)["labels"], ["factory:state:resolving"])
+        labels[:] = ["factory:claimed"]
+        unchanged = self.invoke(argv, gh=gh)
+        self.assertEqual(unchanged.code, 1)
+        self.assertIn("factory:state:resolving not added, factory:claimed not removed", unchanged.err)
+        empty = self.invoke(["issue", "edit", "4"], gh=gh)
+        self.assertEqual(empty.code, 2)
+
+    def test_issue_edit_gitea(self):
+        base = "https://git.company.tld/api/v1/repos/acme/widgets"
+        repo_labels = [{"id": 11, "name": "factory:claimed"}, {"id": 12, "name": "factory:state:resolving"}]
+        state = {"labels": [{"id": 21, "name": "factory:claimed"}], "assignees": [{"login": "alice"}]}
+        calls = []
+        honour = [True]
+
+        def http(method, url, body):
+            path = url.split("?")[0]
+            calls.append((method, path, body))
+            if method == "GET" and path == base + "/labels":
+                return repo_labels
+            if method == "GET" and path == base + "/issues/4":
+                return {"number": 4, "state": "open", **state}
+            if not honour[0]:
+                return {}
+            if method == "POST" and path == base + "/issues/4/labels":
+                state["labels"] += [label for label in repo_labels if label["id"] in body["labels"]]
+            elif method == "DELETE" and path.startswith(base + "/issues/4/labels/"):
+                label_id = int(path.rsplit("/", 1)[1])
+                state["labels"] = [label for label in state["labels"] if label["id"] != label_id]
+            elif method == "PATCH" and path == base + "/issues/4":
+                state["assignees"] = [{"login": login} for login in body["assignees"]]
+            return {}
+
+        argv = ["issue", "edit", "4", "--add-label", "factory:state:resolving", "--remove-label",
+                "factory:claimed", "--remove-label", "factory:unknown", "--add-assignee", "octo"]
+        result = self.invoke(argv, env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertIn(("POST", base + "/issues/4/labels", {"labels": [12]}), calls)
+        self.assertIn(("DELETE", base + "/issues/4/labels/21", None), calls)
+        self.assertEqual([c for c in calls if c[0] == "DELETE"], [("DELETE", base + "/issues/4/labels/21", None)])
+        self.assertIn(("PATCH", base + "/issues/4", {"assignees": ["alice", "octo"]}), calls)
+        self.assertEqual(self.json(result)["labels"], ["factory:state:resolving"])
+        missing = self.invoke(["issue", "edit", "4", "--add-label", "nope"], env=TOKEN_ENV, http=http)
+        self.assertEqual(missing.code, 4)
+        self.assertIn("label not found: nope (create it first with label create)", missing.err)
+        honour[0] = False
+        ignored = self.invoke(["issue", "edit", "4", "--add-label", "factory:claimed"], env=TOKEN_ENV, http=http)
+        self.assertEqual(ignored.code, 1)
+        self.assertIn("factory:claimed not added", ignored.err)
+        anonymous = self.invoke(["issue", "edit", "4", "--add-label", "factory:claimed"], env=GITEA_ENV, http=http)
+        self.assertEqual(anonymous.code, 3)
+
     def test_missing_token_exits_3(self):
         result = self.invoke(
             [
