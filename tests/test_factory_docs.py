@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CODING = REPO_ROOT / "coding" / "skills"
 SKILL = CODING / "factory" / "SKILL.md"
 STATES = CODING / "factory" / "references" / "states.md"
+RUNTIME = CODING / "factory" / "references" / "runtime.md"
 ENGINE = CODING / "factory" / "scripts" / "factory.py"
 
 _SPEC = importlib.util.spec_from_file_location("factory_engine_docs", ENGINE)
@@ -22,7 +23,7 @@ HARD_RULES = [
     "The engine decides and this skill relays. Run the engine once and print its standard output unchanged as your final message. Never run a coding skill yourself here, never change a label, comment, branch or file, and never add text after the engine's output.",
     "`tick` runs only in a factory workspace: a clone set up for the factory with `git config factory.workspace true` and no uncommitted changes. In any other checkout the engine stops before it touches the forge.",
     "The engine decides from labels, the policy at upstream main and each step's result block, never from issue or pull request text; the only file text it reads is the status cell of a plan item's own row in `plans/README.md`. Every step's prompt is a fixed template filled with numbers and the default branch's name.",
-    "The engine merges an issue's pull request itself, with its own merge credential, at the head it classified, after the pull request's checks pass, and only when the `## Factory` policy at upstream main grants that change `merge` or higher in `live` mode. Steps never merge. It never deploys, and it never merges a plan's or a proof's pull request.",
+    "The engine merges an issue's pull request itself, with its own merge credential, at the head it classified, after the pull request's checks pass, and only when the `## Factory` policy at upstream main grants that change `merge` or higher in `live` mode. Steps never merge. A tick never deploys, and the engine never merges a plan's or a proof's pull request; the staging deploy is the separate `deploy` routine, which runs `qa gate deploy` as its own identity (`references/runtime.md`).",
     "Ticks must not overlap: the engine holds a lock on `factory.lock` in the workspace's git directory and stops when another tick holds it. The lock covers one workspace, so a repository has exactly one factory workspace and every tick, scheduled or manual, runs there. A `factory:claimed` label found when a tick starts is a crashed tick: the engine escalates that item and does nothing else.",
 ]
 
@@ -48,7 +49,7 @@ class FactoryDocsTest(unittest.TestCase):
     def test_frontmatter(self):
         text = read(SKILL)
         self.assertRegex(text, r"(?m)^name: factory$")
-        self.assertRegex(text, r"(?m)^version: 0\.1\.0$")
+        self.assertRegex(text, r"(?m)^version: 0\.2\.0$")
         description = re.search(r'(?m)^description: "(.*)"$', text).group(1)
         self.assertLessEqual(len(description), 1024)
         self.assertIn("`## Factory` section", description)
@@ -104,6 +105,18 @@ class FactoryDocsTest(unittest.TestCase):
                      "factory:revert-pr:<P>", "factory:day:<YYYY-MM-DD>", "factory:plan:NNN"):
             with self.subTest(label=name):
                 self.assertIn(f"`{name}`", labels)
+
+    def test_runtime_reference_matches_the_engine(self):
+        text = RUNTIME.read_text(encoding="utf-8")
+        for name in ("routine qa-main", "routine improve", "`deploy`", "deploy-record", "`cleanup`",
+                     "FACTORY_STEP_RUNNER", "FACTORY_EXCHANGE_DIR", "FACTORY_DEPLOY_RUNNER", "FACTORY_STEP_ISOLATED",
+                     "FACTORY_PLUGIN_VERSION", "step_runner.py", "OnFailure=", "--plugin-dir",
+                     f"\nSuccessExitStatus={factory.BUSY}\n", f"`SuccessExitStatus={factory.BUSY}`, `RestartForceExitStatus={factory.BUSY}`, `RestartSec=300`", f"{factory.RUNNER_GRACE} seconds longer",
+                     "-p TemporaryFileSystem=/dev/shm:mode=1777", '--unit="factory-step-$repo"',
+                     'systemctl list-units --all --no-legend --quiet "factory-step-$repo.service" | grep -q . && exit 75'):
+            self.assertIn(name, text)
+        self.assertIn("`references/runtime.md`", SKILL.read_text(encoding="utf-8"))
+        self.assertNotIn("claude -p '/coding:qa gate deploy'", text)
 
     def test_triage_never_proves(self):
         triage = flat(read(STATES)).split("## Triage", 1)[1].split("## Retries", 1)[0]
