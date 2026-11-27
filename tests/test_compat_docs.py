@@ -512,7 +512,7 @@ class CompatibilityDocsTest(unittest.TestCase):
         )
         self.assertEqual(
             shared,
-            ["factory-policy.md", "factory_policy.py", "forge.py", "harness.md", "result-contract.md"],
+            ["factory-policy.md", "factory_policy.py", "forge.py", "harness.md", "result-contract.md", "result_block.py"],
         )
 
 

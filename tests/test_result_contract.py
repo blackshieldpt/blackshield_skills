@@ -5,6 +5,7 @@ Static documentation tests: each pins a rule so a revert fails.
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import unittest
 from pathlib import Path
@@ -15,18 +16,13 @@ CONTRACT = CODING / "_shared" / "result-contract.md"
 HARNESS = CODING / "_shared" / "harness.md"
 README = REPO_ROOT / "README.md"
 
-KEYS = ["result-contract", "skill", "mode", "verdict", "vetting", "severity",
-        "kind", "artifacts", "next", "escalate"]
-SEVERITY = ["critical", "high", "medium", "low", "-"]
-KINDS = ["concurrency", "state-machine", "ordering", "idempotency", "logic", "other"]
-ESCALATE = ["stop-condition", "cap-reached", "needs-decision", "not-run",
-            "injection", "auth", "declined"]
-NAME = re.compile(r"^[a-z][a-z-]*$")
-VERDICT = re.compile(r"^[A-Z][A-Z-]*$")
-TYPED = re.compile(
-    r"^(issue:[0-9]+|pr:[0-9]+|plan:[0-9]{3}|sha:[0-9a-f]{7,64}"
-    r"|branch:[A-Za-z0-9._/][A-Za-z0-9._/-]*|path:[A-Za-z0-9._][A-Za-z0-9._/-]*)$"
-)
+_SPEC = importlib.util.spec_from_file_location("result_block", CODING / "_shared" / "result_block.py")
+_RB = importlib.util.module_from_spec(_SPEC)
+assert _SPEC and _SPEC.loader
+_SPEC.loader.exec_module(_RB)
+KEYS, SEVERITY, KINDS, ESCALATE = _RB.KEYS, _RB.SEVERITY, _RB.KINDS, _RB.ESCALATE
+NAME, VERDICT, TYPED = _RB.NAME, _RB.VERDICT, _RB.TYPED
+check_typed, check_list, parse_block, blocks = _RB.check_typed, _RB.check_list, _RB.parse_block, _RB.blocks
 
 RULES = [
     "The result block is the last thing in the run's last message. A skill whose report must end with its own verdict line (`qa`'s QA-VERDICT line) prints the result block immediately before that line, in the same message, and both carry the same mode and verdict.",
@@ -66,83 +62,6 @@ def read(path: Path) -> str:
 
 def flat(text: str) -> str:
     return re.sub(r"\s+", " ", text)
-
-
-def check_typed(token: str) -> None:
-    if not TYPED.match(token):
-        raise ValueError(token)
-    if token.startswith("path:"):
-        rel = token[len("path:"):]
-        if rel.startswith("/") or ".." in rel.split("/"):
-            raise ValueError(token)
-
-
-def check_list(value: str, allowed=None, typed=False) -> None:
-    items = value.split(" ")
-    if len(items) != len(set(items)) or "" in items:
-        raise ValueError(value)
-    for item in items:
-        if typed:
-            check_typed(item)
-        elif item not in allowed:
-            raise ValueError(item)
-
-
-def parse_block(lines: list[str]) -> dict[str, str]:
-    if len(lines) != len(KEYS):
-        raise ValueError("line count")
-    out = {}
-    for key, line in zip(KEYS, lines):
-        prefix = key + ": "
-        if not line.startswith(prefix):
-            raise ValueError(key)
-        value = line[len(prefix):]
-        if not value or value != value.strip():
-            raise ValueError(key)
-        out[key] = value
-    if out["result-contract"] != "1":
-        raise ValueError("version")
-    if not NAME.match(out["skill"]):
-        raise ValueError("skill")
-    if out["mode"] != "-" and not NAME.match(out["mode"]):
-        raise ValueError("mode")
-    if not VERDICT.match(out["verdict"]):
-        raise ValueError("verdict")
-    if out["vetting"] not in ("vetted", "self-vetted", "unvetted", "n/a"):
-        raise ValueError("vetting")
-    if out["severity"] not in SEVERITY:
-        raise ValueError("severity")
-    if out["kind"] != "-":
-        check_list(out["kind"], allowed=KINDS)
-    if out["artifacts"] != "-":
-        check_list(out["artifacts"], typed=True)
-    if out["next"] != "none":
-        parts = out["next"].split(" ")
-        if not NAME.match(parts[0]):
-            raise ValueError("next")
-        rest = parts[1:]
-        if rest and NAME.match(rest[0]):
-            rest = rest[1:]
-        for token in rest:
-            check_typed(token)
-    if out["escalate"] != "none" and out["escalate"] not in ESCALATE:
-        raise ValueError("escalate")
-    if out["verdict"] == "STOPPED" and out["escalate"] == "none":
-        raise ValueError("stopped needs a reason")
-    return out
-
-
-def blocks(text: str) -> list[list[str]]:
-    lines, found, i = text.splitlines(), [], 0
-    while i < len(lines):
-        if lines[i] == "```result":
-            j = i + 1
-            while j < len(lines) and lines[j] != "```":
-                j += 1
-            found.append(lines[i + 1:j])
-            i = j
-        i += 1
-    return found
 
 
 def skills_table() -> dict[str, list[str]]:
