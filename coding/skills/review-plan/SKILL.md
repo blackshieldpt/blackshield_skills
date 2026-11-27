@@ -1,7 +1,7 @@
 ---
 name: review-plan
 description: "This skill should be used when the user asks to \"review plan N\", \"review plans/003-x.md\", \"critique this handoff plan\", \"tighten the plan\", or \"check the plan before dispatching it\" — a plan written by coding:improve under plans/ (or advisor-plans/). It critiques the plan against the handoff template and the per-plan falsifiability gate, has a fresh-context subagent read it cold when it was written this session, attacks the fix with a premise verifier when the plan qualifies, and tightens the plan file. Never edits source code. Not for reviewing code changes (coding:review) or prose documents with no plan template behind them."
-version: 0.2.0
+version: 0.3.0
 argument-hint: "<plan file | plan number> [quick | deep]"
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: resolve-issue
 description: "This skill should be used when the user asks to \"fix issue N\", \"resolve issue N\", \"address issue N\", \"implement issue N\", \"open a PR for issue N\", \"close issue N\" (a duplicate or won't-fix close is one confirmed step), or \"land this change\" on a GitHub, Forgejo or Gitea repository. It takes a defect or feature from issue to merged PR, with one regression test per claim verified by mutation and a fresh-context adversarial review before the PR opens. Requires `gh` on GitHub or a token on Forgejo/Gitea. Not for ad-hoc fixes with no issue and no request to land them; for those, work normally."
-version: 0.12.1
+version: 0.13.0
 argument-hint: "[issue-number | branch | description]"
 ---
 
