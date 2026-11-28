@@ -122,6 +122,7 @@ class FakeEnv(factory.Env):
         self.remote, self.tracked, self.not_on_main, self.busy = remote, set(tracked), set(), False
         self.revs = {}  # rev-parse answers by ref; every other ref resolves to SHA
         self.not_ancestor = set()  # (commit, target) pairs merge-base --is-ancestor answers 1 for
+        self.fetched_refs = set()  # the refs/factory/* refs a fetch of a pull request's head branch wrote
         self.views = {}  # pull request -> the views its next `pr view` calls return, in order, before prs[...]
         self.known_labels = {l for i in issues for l in i["labels"]} | factory.KIND_LABELS | {"factory:needs-human"}
         self.head_log = {}
@@ -262,8 +263,21 @@ class FakeEnv(factory.Env):
             return self.root + "\n"
         if args[:2] == ("rev-parse", "--git-common-dir"):
             return self.git_dir + "\n"
+        if args[0] == "fetch":
+            heads = {v.get("head") for v in self.prs.values() if isinstance(v, dict)}
+            for spec in args:
+                src, _, dst = spec.lstrip("+").partition(":")
+                if src.startswith("refs/heads/") and src[len("refs/heads/"):] in heads:
+                    self.fetched_refs.add(dst)
+            return ""
         if args[0] == "rev-parse":
-            return self.revs.get(args[-1], SHA) + "\n"
+            ref = args[-1]
+            if ref not in self.revs and ref.split("^", 1)[0].startswith("refs/factory/") \
+                    and ref.split("^", 1)[0] not in self.fetched_refs:  # only a fetched pull request head resolves
+                if check:
+                    raise factory.Stop("stop-condition", "git rev-parse exited 128")
+                return ""
+            return self.revs.get(ref, SHA) + "\n"
         if args[0] == "diff":
             return self.numstat if "--numstat" in args else self.raw
         if args[:2] == ("rev-list", "--parents"):
@@ -294,6 +308,9 @@ class FakeEnv(factory.Env):
 
     def forge(self, *args, merge=False):
         self.calls.append(("forge",) + args)
+        if args[0] not in ("repo", "viewer") and (
+                "--repo" not in args or args[args.index("--repo") + 1] != "github.com/acme/w"):
+            raise factory.Stop("stop-condition", f"forge.py {args[0]} {args[1]} exited 4", 4)  # not this repository
         if args[0] == "repo":
             return {"host": "github.com", "owner": "acme", "name": "w", "default_branch": "main", "fork": self.fork}
         if args[0] == "viewer":
@@ -356,6 +373,8 @@ class FakeEnv(factory.Env):
                 view["review_decision"] = self.review
             return view
         if args[:2] == ("pr", "checks"):
+            if str(args[2]) not in self.prs:
+                raise factory.Stop("stop-condition", "forge.py pr checks exited 4", 4)
             return {"state": self.checks, "statuses": []}
         if args[:2] == ("pr", "merge"):
             self.merges.append((args, merge, set(self.issues[7]["labels"])))
@@ -503,6 +522,7 @@ class FactoryTest(unittest.TestCase):
             "two pull requests": ("issue:7 pr:31 pr:32", pr()),
             "another author": ("issue:7 pr:31", pr(author="someone")),
             "no such pull request": ("issue:7 pr:99", pr()),
+            "a head that is no commit": ("issue:7 pr:31", pr(sha="not-a-commit")),
         }
         for name, (artifacts, view) in cases.items():
             with self.subTest(case=name):
@@ -674,6 +694,13 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(env.merges, [])
         self.assertIn("issue 7: waits for a person: its head is not the commit `resolve-issue` reported", self.out)
 
+    def test_a_binary_change_is_not_a_small_fix(self):
+        env = FakeEnv([pr_open()], prs={"31": pr()}, numstat="-\t-\tsrc/a.bin\0", raw=":100644 100644 1111111 2222222 M\0src/a.bin\0")
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertEqual(env.merges, [])
+        self.assertIn("factory:shadow-level:pr", env.labels(7))
+        self.assertIsNone(env.item(7)["escalated"])
+
     def test_empty_change_escalates(self):
         env = FakeEnv([pr_open()], prs={"31": pr()}, numstat="", raw="")
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
@@ -713,6 +740,25 @@ class FactoryTest(unittest.TestCase):
         (args, _merge, _labels), = env.merges
         self.assertEqual(args[args.index("--method") + 1], "rebase")
 
+    def test_rebase_landing_ignores_the_conditions_of_pr_classes(self):
+        policy = (POLICY.format(mode="live", per_day=5).replace("- protected-paths: token/**\n", "")
+                  .replace(", unprotected", "").replace("item issue -> pr", "item issue, unprotected -> pr"))
+        env = FakeEnv([pr_open()], prs={"31": pr()}, policy=policy)
+        with mock.patch.dict(os.environ, {"FACTORY_MERGE_METHOD": "rebase"}):
+            self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        (args, _merge, _labels), = env.merges
+        self.assertEqual(args[args.index("--method") + 1], "rebase")
+
+    def test_the_forge_is_asked_about_this_repository_and_pull_request(self):
+        env = FakeEnv([pr_open()], prs={"31": pr()})
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertIn(("forge", "pr", "checks", "31", "--repo", "github.com/acme/w"), env.calls)
+        self.assertIn(("git", "fetch", "-q", "origin", "+refs/heads/fix/7-x:refs/factory/pr-31"), env.calls)
+        self.assertIn(("git", "rev-parse", "refs/factory/pr-31"), env.calls)
+        forge = [c for c in env.calls if c[0] == "forge" and c[1] not in ("repo", "viewer")]
+        self.assertTrue(forge)
+        self.assertEqual([c for c in forge if c[c.index("--repo") + 1:c.index("--repo") + 2] != ("github.com/acme/w",)], [])
+
     def test_a_fetched_head_other_than_the_pull_requests_is_not_merged(self):
         env = FakeEnv([pr_open()], prs={"31": pr()})
         env.revs["refs/factory/pr-31"] = "9" * 40
@@ -726,6 +772,17 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertNotIn("factory:rebase", env.labels(7))
         self.assertEqual(env.intents, {("7", "31", SHA)})
+        self.assertEqual(env.item(7)["flags"], set())  # the escalation drops merging and claimed from the record
+        env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=5)  # refused, and the pull request is closed
+        env.on_merge = lambda: env.prs["31"].update(state="closed")
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertNotIn(factory.REBASE, self.out)
+        self.assertIn("`merge pull request 31`. Result: no valid result block.", self.out)
+        env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)  # refused, yet merged at another head
+        env.on_merge = lambda: env.prs["31"].update(merged=True, state="merged", merge_commit=MERGE, head_sha="9" * 40)
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertNotIn("merged-by-factory", env.item(7)["flags"])
+        self.assertEqual(env.merge_log, [])
         env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)
         env.on_merge = lambda: env.prs["31"].update(state="closed")
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
@@ -1082,6 +1139,7 @@ class FactoryTest(unittest.TestCase):
                       prs={"31": pr(**{"merged": True, "state": "merged", "merge_commit": MERGE, **view})}, replies=[reply],
                       raw=raw, policy=policy)
         env.revs[f"{MERGE}^1^{{commit}}"] = PARENT
+        env.fetched_refs.add("refs/factory/pr-31")  # fetched when the engine classified the pull request
         return env
 
     def test_docs_only_merge_is_accepted_by_qa_main(self):
@@ -1250,6 +1308,31 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(env.created_prs, [])
         self.assertIn("No revert pull request was opened", self.out)
 
+    def test_a_single_parent_merge_is_reverted_only_when_it_is_one_commit(self):
+        reply = block("qa", "accept", "REJECT", "sha:" + SHA) + "QA-VERDICT: accept REJECT " + SHA + "\n"
+        labels = ("factory:issue", "factory:state:accepting", "factory:pr:31", "factory:merged-by-factory")
+        for commits, reverted in ((["c"], True), (["c", "d"], False)):
+            with self.subTest(commits=commits):
+                env = FakeEnv([issue(7, *labels)], prs={"31": pr(merged=True, state="merged", merge_commit="b" * 40,
+                                                                 commits=commits)}, replies=[reply])
+                env.parents = 1
+                env.merge_log = [("b" * 40, 7, "merge")]
+                with mock.patch.dict(os.environ, {"FACTORY_MERGE_METHOD": "rebase"}):
+                    self.tick(env)
+                self.assertEqual(("git", "revert", "--no-edit", "b" * 40) in env.calls, reverted)
+                self.assertEqual(len(env.created_prs), int(reverted))
+                self.assertEqual("the merge has a shape the factory does not revert" in self.out, not reverted)
+
+    def test_a_plans_rejected_acceptance_marks_nothing(self):
+        env = FakeEnv([issue(9, "factory:plan", "factory:plan:036", "factory:state:accepting", "factory:pr:31",
+                             "factory:merged-by-factory")],
+                      prs={"31": pr(merged=True, state="merged", merge_commit="b" * 40, commits=["c"])},
+                      replies=[block("qa", "accept", "REJECT", "sha:" + SHA) + "QA-VERDICT: accept REJECT " + SHA + "\n"])
+        env.merge_log = [("b" * 40, 9, "merge")]
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertEqual(env.created_prs, [])
+        self.assertNotIn("accept-failed", env.item(9)["flags"])
+
     def test_the_merge_record_decides_who_merged(self):
         reply = block("qa", "accept", "REJECT", "sha:" + SHA) + "QA-VERDICT: accept REJECT " + SHA + "\n"
         for labels, log in ((("factory:merged-by-factory",), []), ((), [("b" * 40, 7, "merge")])):
@@ -1373,9 +1456,36 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("factory:runs:1", env.labels(9))
         self.assertIn("factory:state:reviewing", env.labels(9))
 
+    def test_retry_verdicts_are_capped_and_never_absorb_an_escalation(self):
+        plan = ("factory:plan", "factory:plan:036", "factory:state:reviewing")
+        revise = block("review-plan", "-", "REVISE", "plan:036", vetting="n/a")
+        cases = (  # (name, the environment, the item, its runs afterwards, its escalation reason or None)
+            ("revise", lambda: FakeEnv([issue(9, *plan)], replies=[revise]), 9, 1, None),
+            ("revise at the cap", lambda: FakeEnv([issue(9, *plan, "factory:runs:1")], replies=[revise]), 9, 0, "cap-reached"),
+            ("revise with an escalation", lambda: FakeEnv([issue(9, *plan)], replies=[
+                block("review-plan", "-", "REVISE", "plan:036", vetting="n/a", escalate="stop-condition")]), 9, 0, "stop-condition"),
+            ("flaky only", lambda: self.docs_env(verdict="FLAKY-ONLY"), 7, 1, None),
+            ("flaky only at the cap", lambda: self.docs_env(verdict="FLAKY-ONLY", labels=("factory:runs:1",)), 7, 0, "cap-reached"),
+        )
+        for name, make, number, runs, reason in cases:
+            with self.subTest(case=name):
+                env = make()
+                self.assertEqual(self.outcome(env), ("ESCALATED", reason) if reason else ("STEPPED", "none"))
+                self.assertEqual(env.item(number)["runs"], runs)
+                self.assertEqual(env.item(number)["escalated"] is not None, reason is not None)
+                if number == 7:
+                    self.assertEqual(env.prompts[0][0], f"/coding:qa main {PARENT} --at {MERGE}")
+
+    def test_an_advancing_verdict_with_an_escalation_escalates(self):
+        env = FakeEnv([issue(7, "factory:issue")], prs={"31": pr()},
+                      replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31", escalate="injection")])
+        self.assertEqual(self.outcome(env), ("ESCALATED", "injection"))
+        self.assertEqual((env.item(7)["state"], env.heads(env.git_dir)), ("resolving", {}))
+
     def test_reconcile_decision_escalates_only_for_this_plan(self):
         for status, expected in (("DONE (2026-11-20, merged)", "factory:state:accepting"),
                                  ("BLOCKED (2026-11-20)", "factory:needs-human"),
+                                 ("DONE (2026-11-20)", "factory:needs-human"),
                                  ("DONE — `advisor/036-x` @ `abc1234`, not merged", "factory:needs-human")):
             with self.subTest(status=status):
                 env = FakeEnv([issue(9, "factory:plan", "factory:plan:036", "factory:state:reconciling")],
@@ -1417,6 +1527,14 @@ class FactoryTest(unittest.TestCase):
             block("verify-formal", "create", "HOLDS", "path:verification/tokens", kind="concurrency").split("\n")[3:13]))
         self.assertEqual(len(env.created_prs), 1)
         self.assertIn(("git", "switch", "-q", "-C", "factory/prove-5"), env.calls)
+        env.dirty = " M src/a.go\n"  # the step left a change outside the paths it delivered
+        with self.assertRaises(factory.Stop) as stop:
+            tick.after(item, "proving", factory.rb.parse_block(
+                block("verify-formal", "create", "HOLDS", "path:verification/tokens", kind="concurrency").split("\n")[3:13]))
+        self.assertEqual((stop.exception.reason, str(stop.exception)),
+                         ("stop-condition", "verify-formal left changes outside its delivered paths"))
+        self.assertEqual(len(env.created_prs), 1)
+        env.dirty = ""
         tick.isolated, env.calls = True, []  # under a runner the delivered files are in the step's own clone
         with self.assertRaises(factory.Stop) as stop:
             tick.after(item, "proving", factory.rb.parse_block(
@@ -1431,6 +1549,13 @@ class FactoryTest(unittest.TestCase):
                       replies=[block("resolve-issue", "fix", "STOPPED", escalate="not-run")])
         self.tick(env)
         self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 3")
+        for labels in (("factory:prove",), ()):
+            with self.subTest(labels=labels):
+                env = FakeEnv([issue(5, *labels)])
+                self.addCleanup(env.tmp.cleanup)
+                out = factory.cmd_triage(env, 5)
+                self.assertTrue(out.startswith("Triage stopped: triage applies to factory:issue and factory:plan items"), out)
+                self.assertEqual(self.last_block(out)["verdict"], "STOPPED")
 
     # -- records, admission and accounts (plan 044) ------------------------
     def test_admission_needs_a_maintainers_label(self):
@@ -2529,6 +2654,82 @@ class HostTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"PATH": tmp}):
                 os.remove(Path(tmp, "claude"))
                 self.assertIn("not on PATH", factory.Env().driver_problem() or "")
+
+    def test_fetch_branch_checks_the_bundles_objects(self):
+        """A bundle holding a malformed commit is refused by the fetch's object check; a sound one fetches."""
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp, "src"), Path(tmp, "dst")
+            for repo in (src, dst):
+                subprocess.run(["git", "init", "-q", str(repo)], check=True, env=GIT_ENV)
+            tree = subprocess.run(["git", "-C", str(src), "mktree"], input="", capture_output=True, text=True,
+                                  check=True, env=GIT_ENV).stdout.strip()
+            bodies = {"sound": f"tree {tree}\nauthor A <a@example.invalid> 1 +0000\n"
+                               "committer A <a@example.invalid> 1 +0000\n\nsound\n",
+                      "malformed": f"tree {tree}\nauthor A <a@example.invalid>1 +0000\n"
+                                   "committer A <a@example.invalid> 1 +0000\n\nmalformed\n"}
+            for name, body in bodies.items():
+                commit = subprocess.run(["git", "-C", str(src), "hash-object", "-w", "-t", "commit", "--literally",
+                                         "--stdin"], input=body, capture_output=True, text=True, check=True,
+                                        env=GIT_ENV).stdout.strip()
+                subprocess.run(["git", "-C", str(src), "update-ref", f"refs/heads/advisor/047-{name}", commit],
+                               check=True, env=GIT_ENV)
+
+            class InRepo(factory.Env):
+                def git_rc(self, args):
+                    return super().git_rc(["-C", str(dst), *args])
+            env = InRepo()
+            for name in bodies:
+                place = Path(tmp, name)
+                (place / "out").mkdir(parents=True)
+                subprocess.run(["git", "-C", str(src), "bundle", "create", "-q", str(place / "out" / "heads.bundle"),
+                                f"refs/heads/advisor/047-{name}"], check=True, env=GIT_ENV)
+            with mock.patch.dict(os.environ, {k: GIT_ENV[k] for k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}):
+                env.fetch_branch(str(Path(tmp, "sound")), "advisor/047-sound")
+                with self.assertRaises(factory.Stop):
+                    env.fetch_branch(str(Path(tmp, "malformed")), "advisor/047-malformed")
+            code, _ = env.git_rc(["rev-parse", "--verify", "-q", "refs/heads/advisor/047-sound"])
+            self.assertEqual(code, 0)
+            code, _ = env.git_rc(["rev-parse", "--verify", "-q", "refs/heads/advisor/047-malformed"])
+            self.assertNotEqual(code, 0, "a bundle with a malformed commit was fetched")
+
+    def test_record_parsers_skip_malformed_lines(self):
+        """factory-heads, factory-merges and factory-intents as the real Env reads them: a line
+        with other than three fields counts for nothing, the last line of an item wins, and a
+        head line whose issue is not plain digits is skipped."""
+        a, b, c = "a" * 40, "b" * 40, "c" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            env = factory.Env()
+            Path(tmp, "factory-heads").write_text(f"7 31 {a}\n7 32 {b}\n7 33 {c} extra\n8 34\n+7 35 {c}\n")
+            self.assertEqual(env.heads(tmp), {7: ("32", b)})
+            Path(tmp, "factory-heads").write_text(f"x 31 {a}\n9 36 {a}\n")
+            self.assertEqual(env.heads(tmp), {9: ("36", a)})
+            Path(tmp, "factory-merges").write_text(f"{a} 7 merge\n{b} 8 merge\n{a} 9 merge extra\n{c} 7\n")
+            self.assertEqual(env.merge_records(tmp), {a: ("7", "merge"), b: ("8", "merge")})
+            Path(tmp, "factory-merge-intents").write_text(f"7 31 {a}\n8 32 {b} extra\n9 33\n")
+            self.assertEqual(env.merge_intents(tmp), {("7", "31", a)})
+            for name in ("factory-heads", "factory-merges", "factory-merge-intents"):
+                os.remove(Path(tmp, name))
+            self.assertEqual((env.heads(tmp), env.merge_records(tmp), env.merge_intents(tmp)), ({}, {}, set()))
+
+    def test_forge_runs_isolated_from_the_callers_python_environment(self):
+        """The adapter runs with `python -I`: a module planted beside it or on PYTHONPATH is not imported."""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "planted.py").write_text("")
+            script = Path(tmp, "forge.py")
+            script.write_text("import json, sys\ntry:\n    import planted\n    found = True\nexcept ImportError:\n"
+                              "    found = False\nprint(json.dumps({'planted': found, 'isolated': sys.flags.isolated}))\n")
+            with mock.patch.object(factory, "FORGE", script), mock.patch.dict(os.environ, {"PYTHONPATH": tmp}):
+                self.assertEqual(factory.Env().forge("repo"), {"planted": False, "isolated": 1})
+
+    def test_a_step_that_outlives_its_timeout_reports_nothing(self):
+        """A step killed at its timeout reports neither a result nor a cost, even when it printed both first."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fake_claude(tmp, 'print(json.dumps({"subtype": "success", "is_error": False, "total_cost_usd": 1.5,'
+                                  '"result": "done"}), flush=True)\ntime.sleep(30)')
+            env = {"PATH": tmp + os.pathsep + os.environ.get("PATH", ""),
+                   "FACTORY_CLAUDE_ARGS": "--permission-mode acceptEdits", "FACTORY_STEP_TIMEOUT": "2"}
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(factory.Env().drive("/coding:resolve-issue 7", 7.5, tmp), (None, None))
 
 
 if __name__ == "__main__":
