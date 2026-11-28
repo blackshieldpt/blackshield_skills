@@ -453,6 +453,8 @@ class ForgeAdapterTest(unittest.TestCase):
         def http(method, url, body):
             self.assertIn("type=issues", url)
             self.assertIn("state=open", url)
+            if "page=1" not in url:
+                return []
             return [
                 {
                     "number": 3,
@@ -468,6 +470,10 @@ class ForgeAdapterTest(unittest.TestCase):
 
         result = self.invoke(["issue", "list"], env=GITEA_ENV, http=http)
         self.assertEqual(result.code, 0, result.err)
+        # the first page sets the page size the server keeps to, so a short list costs one more, empty page
+        self.assertEqual([(urllib.parse.urlsplit(url).path, urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["page"])
+                          for _method, url, _body in result.http],
+                         [("/api/v1/repos/acme/widgets/issues", ["1"]), ("/api/v1/repos/acme/widgets/issues", ["2"])])
         data = self.json(result)
         self.assertEqual(data[0]["state"], "open")
         self.assertEqual(data[0]["labels"], ["bug"])
@@ -1115,6 +1121,7 @@ class ForgeAdapterTest(unittest.TestCase):
         result = self.invoke(["issue", "list", "--limit", "100"], env=GITEA_ENV, http=http)
         self.assertEqual(result.code, 0, result.err)
         self.assertEqual([item["number"] for item in self.json(result)], list(range(1, 31)))
+        self.assertEqual(len(result.http), 2)  # the second page is shorter than the first: the list ends there
         result = self.invoke(["label", "list"], env=GITEA_ENV, http=http)
         self.assertEqual(result.code, 0, result.err)
         self.assertEqual([item["name"] for item in self.json(result)], [f"l{n}" for n in range(1, 31)])
@@ -1773,8 +1780,7 @@ class ForgeAdapterTest(unittest.TestCase):
         sent = []
         result = self.invoke(["label", "delete", "factory:day:2026-11-01"], gh=lambda cmd: sent.append(cmd) or "")
         self.assertEqual(result.code, 0, result.err)
-        self.assertEqual(sent[0][:4], ["gh", "label", "delete", "factory:day:2026-11-01"])
-        self.assertIn("--yes", sent[0])
+        self.assertEqual(sent[0], ["gh", "label", "delete", "factory:day:2026-11-01", "-R", "acme/widgets", "--yes"])
         calls = []
 
         def http(method, url, body):
@@ -1845,6 +1851,10 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual(result.code, 6)
         self.assertIn("more than 1000 label events", result.err)
         self.assertEqual(len(result.gh), 11)
+        self.assertNotIn("--hostname", calls[0])
+        ghe = self.invoke(["issue", "events", "7"], git_url="git@github.company.tld:acme/widgets.git", gh=pages(1))
+        self.assertEqual(ghe.code, 0, ghe.err)
+        self.assertIn(("--hostname", "github.company.tld"), list(zip(ghe.gh[0], ghe.gh[0][1:])))
         result = self.invoke(["issue", "events", "7"], gh=lambda cmd: {"data": {"repository": {"issue": None}}})
         self.assertEqual(result.code, 1)
         self.assertIn("no timeline for issue 7", result.err)
@@ -1950,7 +1960,7 @@ class ForgeAdapterTest(unittest.TestCase):
         result = self.invoke(argv, gh=gh)
         self.assertEqual(result.code, 0, result.err)
         edit = sent[0]
-        self.assertEqual(edit[:3], ["gh", "issue", "edit"])
+        self.assertEqual(edit[:6], ["gh", "issue", "edit", "4", "-R", "acme/widgets"])
         pairs = list(zip(edit, edit[1:]))
         for pair in (("--add-label", "factory:state:resolving"), ("--remove-label", "factory:claimed"),
                      ("--add-assignee", "octo")):

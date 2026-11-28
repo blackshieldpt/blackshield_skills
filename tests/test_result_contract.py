@@ -214,6 +214,22 @@ class ResultContractTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     parse_block(variant)
 
+    def test_parser_names_the_field_it_refuses(self) -> None:
+        lines = example_lines()
+        variants = {
+            "version": (with_line(lines, "result-contract", "2"), "version"),
+            "skill": (with_line(lines, "skill", "Review"), "skill"),
+            "mode": (with_line(lines, "mode", "Pr"), "mode"),
+            "vetting": (with_line(lines, "vetting", "checked"), "vetting"),
+            "next skill": (with_line(lines, "next", "Resolve-issue issue:25"), "next"),
+            "next argument": (with_line(lines, "next", "resolve-issue fix prose"), "prose"),
+        }
+        for name, (variant, message) in variants.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError) as caught:
+                    parse_block(variant)
+                self.assertEqual(str(caught.exception), message)
+
     def test_kinds_and_escalate_lists(self) -> None:
         text = read(CONTRACT)
         for heading, expected in (("## Kinds", KINDS), ("## Escalate reasons", ESCALATE)):

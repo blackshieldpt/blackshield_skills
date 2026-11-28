@@ -178,6 +178,12 @@ class FactoryPolicyTest(unittest.TestCase):
                 except fp.PolicyError as error:
                     self.fail(f"refused: {error}")
 
+    def test_the_section_ends_at_a_heading_of_one_to_six_hashes(self):
+        self.assertEqual(fp.parse(BASE + "###### Notes\nnot a policy line\n")["maintainers"], ["a"])
+        with self.assertRaises(fp.PolicyError) as caught:  # seven hashes is no heading: the line stays in the section
+            fp.parse(BASE + "####### Notes\n- mode: live\n")
+        self.assertEqual(str(caught.exception), "line 4: not a policy line")
+
     def test_merge_staging_was_removed(self):
         with self.assertRaises(fp.PolicyError) as caught:
             fp.parse(BASE + "- class x: item issue, unprotected -> merge+staging\n")
