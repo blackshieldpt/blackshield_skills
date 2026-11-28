@@ -298,6 +298,18 @@ class ReleaseHygieneTests(unittest.TestCase):
             "0.1.3",
             "verify-formal version changed; update the release with the tests",
         )
+        audit = REPO_ROOT / "coding" / "skills" / "audit-codebase-security" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(audit).get("version"),
+            "0.3.1",
+            "audit-codebase-security version changed; update the release with the tests",
+        )
+        review_plan = REPO_ROOT / "coding" / "skills" / "review-plan" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(review_plan).get("version"),
+            "0.3.0",
+            "review-plan version changed; update the release with the tests",
+        )
         factory = REPO_ROOT / "coding" / "skills" / "factory" / "SKILL.md"
         self.assertEqual(
             frontmatter(factory).get("version"),

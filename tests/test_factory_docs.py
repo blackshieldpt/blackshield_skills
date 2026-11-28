@@ -47,6 +47,25 @@ def table(text: str, heading: str) -> list[list[str]]:
     return rows[1:]
 
 
+def merged_by_a_person(kind: str) -> str:
+    """The state the engine's poll moves a pr-open item of kind to when a person merged its pull request."""
+
+    class Merged(factory.Env):
+        def forge(self, *args, merge=False):
+            return {"merged": True, "state": "merged", "head_sha": "a" * 40}
+
+        def merge_intents(self, git_dir):
+            return set()
+
+    tick = factory.Tick(Merged())
+    tick.ctx, tick.git_dir, moved = {"repo": "github.com/o/r", "main": "main"}, "", []
+    tick.set_state = lambda item, state, also=(): moved.append(state)
+    item = factory.Item({"number": 1, "state": "open",
+                         "labels": ["factory:" + kind, "factory:state:pr-open", "factory:pr:7", "factory:plan:999"]})
+    tick.poll(item)
+    return moved[0]
+
+
 class FactoryDocsTest(unittest.TestCase):
     def test_frontmatter(self):
         text = read(SKILL)
@@ -86,7 +105,7 @@ class FactoryDocsTest(unittest.TestCase):
         for mode in ("tick", "triage <N>", "status"):
             with self.subTest(mode=mode):
                 self.assertIn(f'`python3 -I "$E" {mode}`', body)
-        self.assertNotRegex(body, r'python3 (?!-I)[^`]*"\$E"')
+        self.assertEqual(body.count('"$E"'), body.count('`python3 -I "$E" '))
 
     def test_docs_only_acceptance_is_documented(self):
         item = factory.Item({"number": 4242, "state": "open", "labels": ["factory:issue", "factory:state:accepting"]})
@@ -125,21 +144,32 @@ class FactoryDocsTest(unittest.TestCase):
                     if row[2] == "none: triage":
                         item = factory.Item({"number": 1, "state": "open", "labels": ["factory:" + kind]})
                         self.assertEqual(row[4], factory.first_state(item))
+                    elif state == "pr-open":
+                        self.assertEqual(row[4], merged_by_a_person(kind))
+                    else:
+                        self.assertEqual((kind, state, row[2], row[3]), ("prove", "queued", "none", "never in this version"))
 
     def test_labels_documented(self):
-        labels = flat(read(STATES))
+        labels = " ".join(row[0] for row in table(read(STATES), "## Labels"))
         for name in ("factory:claimed", "factory:needs-human", "factory:runs:<n>", "factory:pr:<P>",
                      "factory:h:<40 hex>", "factory:shadow-level:<level>", "factory:merging", "factory:waiting", "factory:rebase",
                      "factory:merge-refused", "factory:merged-by-factory", "factory:accept-failed",
                      "factory:revert-pr:<P>", "factory:day:<YYYY-MM-DD>", "factory:plan:NNN"):
             with self.subTest(label=name):
                 self.assertIn(f"`{name}`", labels)
+        for name in sorted(factory.FLAG_LABELS | factory.KIND_LABELS):
+            with self.subTest(label=name):
+                self.assertIn(f"`{name}`", labels)
 
     def test_runtime_reference_matches_the_engine(self):
         text = RUNTIME.read_text(encoding="utf-8")
-        for name in ("routine qa-main", "routine improve", "`cleanup`",
-                     "FACTORY_STEP_RUNNER", "FACTORY_EXCHANGE_DIR", "FACTORY_STEP_ISOLATED",
-                     "FACTORY_PLUGIN_VERSION", "step_runner.py", "OnFailure=", "--plugin-dir",
+        for name in ("\n| `factory-tick@` | `tick` |", "\n| `factory-cleanup@` | `cleanup` |", "\n- `cleanup` deletes",
+                     *(f"\n| `factory-{n}@` | `routine {n}` |" for n in factory.ROUTINES),
+                     *(f"\n- `routine {n}` runs `{factory.ROUTINES[n][2]}`" for n in factory.ROUTINES),
+                     *(f"\n| `{v}` |" for v in ("FACTORY_STEP_RUNNER", "FACTORY_EXCHANGE_DIR", "FACTORY_STEP_ISOLATED",
+                                                 "FACTORY_PLUGIN_VERSION", "FACTORY_CLAUDE_ARGS")),
+                     '/usr/bin/python3 -I /opt/factory/plugin/skills/factory/scripts/step_runner.py "$dir"', "OnFailure=",
+                     "| `FACTORY_CLAUDE_ARGS` | `--permission-mode acceptEdits --plugin-dir /opt/factory/plugin --settings",
                      f"\nSuccessExitStatus={factory.BUSY}\n", f"`SuccessExitStatus={factory.BUSY}`, `RestartForceExitStatus={factory.BUSY}`, `RestartSec=300`", f"{factory.RUNNER_GRACE} seconds longer",
                      "-p TemporaryFileSystem=/dev/shm:mode=1777", '--unit="factory-step-$repo"',
                      'systemctl list-units --all --no-legend --quiet "factory-step-$repo.service" | grep -q . && exit 75',
@@ -215,6 +245,8 @@ class FactoryDocsTest(unittest.TestCase):
                 "the item gets one comment that says it needs a person and mentions the maintainers, and nothing about why",
                 "that says the factory will not merge it (why is in the tick's report only)",
                 "but opens no revert pull request and escalates with `needs-decision`",
+                "A `qa accept` `REJECT` of an issue item adds `factory:accept-failed`; a plan item's `REJECT` adds no label "
+                "and opens no revert pull request, because the factory never merges a plan's pull request.",
                 "or `n/a` for the steps whose row in the result contract allows it (`qa main`, `review-plan`, `reconcile-plans`)",
                 "keeps its line in `factory-merge-intents` while the pull request is open at that head",
                 "or while the engine's intent to merge it at that head is still recorded",
@@ -222,6 +254,8 @@ class FactoryDocsTest(unittest.TestCase):
                 "The delivery of a proving step that ran through `FACTORY_STEP_RUNNER` is refused with `not-run`"):
             with self.subTest(sentence=sentence[:40]):
                 self.assertIn(sentence, states)
+        labels = {r[0]: r[1] for r in table(read(STATES), "## Labels")}
+        self.assertEqual(labels["`factory:accept-failed`"], "`qa accept` rejected an issue item after its merge")
         self.assertIn("An item whose record of the merge disagrees with `factory-merges` does not stop the tick", runtime)
         self.assertNotIn("record of the merge disagrees with `factory-merges`, a runner", runtime)
         row = next(l for l in read(CONTRACT).splitlines() if l.startswith("| factory |"))
