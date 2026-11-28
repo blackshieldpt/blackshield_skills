@@ -85,8 +85,9 @@ class FactoryDocsTest(unittest.TestCase):
             "maintainers who merge the work the policy leaves at `pr`.",
             "Proving steps are not part of it, and the factory never deploys: it stops at the merge, and the tick's "
             "report says when an accepted change is ready for a person's `qa gate deploy`.",
-            "and `live` mode, or any tick whose environment holds `FACTORY_MERGE_TOKEN`, refuses to start "
-            "without one.",
+            "which `live` mode, or any tick whose environment holds `FACTORY_MERGE_TOKEN`, refuses to start "
+            "without; a `shadow` tick without that token may run its steps as the engine's own user, so it is for "
+            "trusted issue text only.",
         ):
             with self.subTest(sentence=sentence[:40]):
                 self.assertIn(sentence, readme)
@@ -263,7 +264,8 @@ class FactoryDocsTest(unittest.TestCase):
                        "a proving step's delivery under a step runner",
                        "`live` mode or a tick holding `FACTORY_MERGE_TOKEN` without isolated steps",
                        "a policy that names the engine's or the steps' account as a maintainer",
-                       "a runner that is missing, lacks `FACTORY_EXCHANGE_DIR`, has a `git` older than 2.46 or runs its probe as the engine's user or root"):
+                       "a runner that is missing, lacks `FACTORY_EXCHANGE_DIR`, has a `git` older than 2.46 or runs its probe as the engine's user or root "
+                       "(in `live` mode or with `FACTORY_MERGE_TOKEN`)"):
             with self.subTest(reason=reason[:40]):
                 self.assertIn(reason, row)
 
@@ -280,6 +282,18 @@ class FactoryDocsTest(unittest.TestCase):
                 "`plans/README.md` comes back only when the workspace had none"):
             with self.subTest(sentence=sentence[:40]):
                 self.assertIn(sentence, runtime)
+        skill = flat(read(SKILL))
+        for sentence in ('A `shadow` tick whose environment holds no `FACTORY_MERGE_TOKEN` may run its steps without the '
+                         "runner: as the engine's own OS user, with the unattended permission mode, the engine's forge token "
+                         'and write access to the workspace records; what it changes as that user outlasts the tick.',
+                         'So a `shadow` policy without a runner is for trusted issue text only, and unsafe on public or '
+                         'attacker-written issues. For those, set `FACTORY_STEP_RUNNER` and check by hand that it runs each '
+                         'step as another, unprivileged user: a `shadow` tick without `FACTORY_MERGE_TOKEN` neither reads '
+                         "`FACTORY_STEP_ISOLATED` nor runs the runner's probe, so nothing stops it when the runner runs a step"
+                         " as the engine's user or root."):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, runtime)
+                self.assertIn(sentence, skill)
 
     def test_triage_never_proves(self):
         triage = flat(read(STATES)).split("## Triage", 1)[1].split("## Retries", 1)[0]
