@@ -547,27 +547,15 @@ class Item:
         self.labels = set(record.get("labels") or [])
         kinds = [k for k in KINDS if f"factory:{k}" in self.labels]
         states = sorted(l[len("factory:state:"):] for l in self.labels if l.startswith("factory:state:"))
-        self.problem = None
         self.kind = kinds[0] if len(kinds) == 1 else None
-        if self.kind is None:
-            self.problem = "the item does not carry exactly one factory kind label"
-        elif len(states) > 1:
-            self.problem = "the item carries more than one factory:state label"
         self.state = states[0] if states else (INITIAL[self.kind] if self.kind else None)
         if self.kind and self.state not in STATES[self.kind]:
-            self.problem = "the item's factory:state label is not a state of its kind"
             self.state = None
         self.plan = self._one(r"factory:plan:([0-9]{3})")
         self.pr = self._one(r"factory:pr:([0-9]+)")
         self.head = self._one(r"factory:h:([0-9a-f]{40})")
         runs = [l for l in self.labels if re.fullmatch(r"factory:runs:[0-9]+", l)]
         self.runs = int(runs[0].rsplit(":", 1)[1]) if len(runs) == 1 else 0
-        if len(runs) > 1:
-            self.problem = "the item carries more than one factory:runs label"
-        if self.kind == "plan" and self.plan is None:
-            self.problem = "a plan item needs exactly one factory:plan:NNN label"
-        if self.state == "pr-open" and self.pr is None:
-            self.problem = "a pr-open item needs exactly one factory:pr:N label"
         self.flags = {l[len("factory:"):] for l in self.labels & FLAG_LABELS}
         self.escalated = 0 if "factory:needs-human" in self.labels else None
         self.day, self.recorded, self.saved = None, False, None
@@ -582,7 +570,7 @@ class Item:
                                                                  entry["day"], entry["plan"])
         item.flags, item.escalated = set(entry["flags"]), entry["escalated"]
         item.pr, item.head = head if head else (None, None)
-        item.problem, item.recorded = None, True
+        item.recorded = True
         item.saved = item_line(item.number, item.entry())
         return item
 

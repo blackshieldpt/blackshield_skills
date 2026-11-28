@@ -122,6 +122,7 @@ class FakeEnv(factory.Env):
         self.remote, self.tracked, self.not_on_main, self.busy = remote, set(tracked), set(), False
         self.revs = {}  # rev-parse answers by ref; every other ref resolves to SHA
         self.not_ancestor = set()  # (commit, target) pairs merge-base --is-ancestor answers 1 for
+        self.views = {}  # pull request -> the views its next `pr view` calls return, in order, before prs[...]
         self.known_labels = {l for i in issues for l in i["labels"]} | factory.KIND_LABELS | {"factory:needs-human"}
         self.head_log = {}
         for i in issues if seed else ():
@@ -346,6 +347,8 @@ class FakeEnv(factory.Env):
         if args[:2] == ("pr", "view"):
             if isinstance(self.prs.get(str(args[2])), Exception):
                 raise self.prs[str(args[2])]
+            if self.views.get(str(args[2])):
+                return dict(self.views[str(args[2])].pop(0))
             if str(args[2]) not in self.prs:
                 raise factory.Stop("stop-condition", "forge.py pr view exited 4", 4)
             view = dict(self.prs[str(args[2])])
@@ -509,9 +512,10 @@ class FactoryTest(unittest.TestCase):
                 self.assertNotIn("factory:pr:31", env.labels(7))
 
     def test_unvetted_pr_open_escalates(self):
-        env = FakeEnv([issue(7, "factory:issue")],
+        env = FakeEnv([issue(7, "factory:issue")], prs={"31": pr()},
                       replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31", vetting="unvetted")])
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertEqual((env.item(7)["state"], env.heads(env.git_dir)), ("resolving", {}))  # the pull request is readable
         self.assertIn("factory:needs-human", env.labels(7))
         self.assertEqual(env.assignees[7], ["octo"])
         self.assertEqual(env.comments[7], ["The factory stopped this item and needs a person. Why it stopped is in the "
@@ -945,6 +949,16 @@ class FactoryTest(unittest.TestCase):
         env = FakeEnv([pr_open()], prs={"31": pr(state="closed")})
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertIn("factory:needs-human", env.labels(7))
+        self.assertIn("issue 7: escalated (needs-decision) at step `pr-open`: `pull request 31 was closed`.", self.out)
+        self.assertNotIn(("git", "fetch", "-q", "origin", "+refs/heads/fix/7-x:refs/factory/pr-31"), env.calls)
+
+    def test_a_pull_request_closed_after_the_poll_is_not_classified(self):
+        env = FakeEnv([pr_open()], prs={"31": pr(state="closed")})
+        env.views["31"] = [pr()]  # open when the tick polls it, closed when it classifies it
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertEqual(env.merges, [])
+        self.assertIn("issue 7: escalated (needs-decision) at step `pr-open`: `-`.", self.out)
+        self.assertNotIn(("git", "fetch", "-q", "origin", "+refs/heads/fix/7-x:refs/factory/pr-31"), env.calls)
 
     def test_poll_failure_escalates_only_that_item(self):
         env = FakeEnv([pr_open(), issue(8, "factory:issue", "factory:state:resolving")],
@@ -1496,7 +1510,7 @@ class FactoryTest(unittest.TestCase):
         at = escalated(996_400)  # the seeded escalation, and the engine's addition of the label then
         for name, events, runs in (("another account", [at, unlabelled("mallory", 1_000_060)], False),
                                    ("the steps' account", [at, unlabelled("factory-step", 1_000_060)], False),
-                                   ("before the escalation", [escalated(990_000), unlabelled("octo", 992_800)], False),
+                                   ("before the escalation", [escalated(990_000), unlabelled("octo", 994_000)], False),  # after the pin (992_800)
                                    ("before the label's latest addition", [at, unlabelled("octo", 1_000_060),
                                                                          escalated(1_000_100)], False),
                                    ("no addition listed", [unlabelled("octo", 1_000_060)], False),

@@ -120,8 +120,10 @@ class ResultBlockTest(unittest.TestCase):
         self.assertTrue(self.refused(close.replace("vetting: n/a", "vetting: vetted"), "resolve-issue", "close"))
 
     def test_escalate_reasons_come_from_the_contract(self):
+        for reason in rb.ESCALATE:  # every reason the contract lists is one check_report accepts
+            with self.subTest(reason=reason):
+                self.assertEqual(self.verdict(report(verdict="STOPPED", escalate=reason, artifacts="-")), "STOPPED")
         declined = report(verdict="STOPPED", escalate="declined", artifacts="-")
-        self.assertEqual(self.verdict(declined), "STOPPED")
         narrowed = self.contract.replace("- `declined`:", "- declined:")
         self.assertTrue(self.refused(declined, contract=narrowed))
 
