@@ -1,7 +1,7 @@
 ---
 name: factory
 description: "This skill should be used when the user or a scheduled routine asks to \"run the factory tick\", \"advance the software factory\", \"show the factory status\", \"what is the factory working on\", or \"would the factory prove issue N first\" in a repository whose CLAUDE.md or AGENTS.md has a `## Factory` section. `tick` takes one labelled work item (an issue or a plan) one step through the existing coding skills, deciding only from their result blocks and the repository's policy, merges an issue's pull request itself only when that policy grants it, and escalates to a maintainer on anything else; `triage` and `status` only read. Not for fixing one issue by hand (coding:resolve-issue), executing one plan (coding:execute-plan), checking a merged change (coding:qa), or a repository without a `## Factory` section."
-version: 0.6.1
+version: 0.6.2
 argument-hint: "tick | triage <issue-number> | status"
 ---
 
