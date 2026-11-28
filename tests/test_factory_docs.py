@@ -233,6 +233,20 @@ class FactoryDocsTest(unittest.TestCase):
             with self.subTest(reason=reason[:40]):
                 self.assertIn(reason, row)
 
+    def test_trust_limits_are_documented(self):
+        states, runtime = flat(read(STATES)), flat(read(RUNTIME))
+        for sentence in (
+                "(or `needs-decision` on `reconcile-plans`' `RECONCILED`, below)",
+                "the factory does not compare the plan with the version a maintainer reviewed"):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, states)
+        for sentence in (
+                "must also restrict who can dismiss a pull request review to the maintainers",
+                "Gitea and Forgejo have no Workflows permission",
+                "`plans/README.md` comes back only when the workspace had none"):
+            with self.subTest(sentence=sentence[:40]):
+                self.assertIn(sentence, runtime)
+
     def test_triage_never_proves(self):
         triage = flat(read(STATES)).split("## Triage", 1)[1].split("## Retries", 1)[0]
         self.assertIn("always answers no-prove", triage)

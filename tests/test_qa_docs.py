@@ -486,9 +486,9 @@ class QaSkillTest(unittest.TestCase):
     def test_gate_deploy_requires_deploy_env(self) -> None:
         text = self.gate
         sentence = (
-            "When the invocation asks for a deploy, read `deploy-env` at `<since-ref>` first. "
-            "If there is no `<since-ref>`, or no `deploy-env` is declared there, "
-            "run no suite and do not deploy."
+            "When the invocation asks for a deploy, read `deploy-env` at `<since-ref>` first (with no "
+            "`<since-ref>`, the bullet above applies, and the report also says \"deploy not run: no `<since-ref>`\"). "
+            "If no `deploy-env` is declared there, run no suite and do not deploy."
         )
         self.assertIn(sentence, text)
         self.assertLess(text.index(sentence), text.index("Then run `main --at <sha>`"))

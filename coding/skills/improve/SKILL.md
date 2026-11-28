@@ -90,7 +90,7 @@ Present **direction findings separately**, after the table — they're options f
 
 Then ask which findings to turn into plans (default suggestion: the top 3–5 plus anything they flag). Also surface **dependency ordering** — e.g. "characterization tests for module X (plan 02) must land before the refactor of X (plan 05)."
 
-Wait for the selection. Do not write 30 plans nobody asked for. If running non-interactively (no user available to choose), write plans for the top 3–5 by leverage and record that default in `plans/README.md`.
+Wait for the selection: the report ends there with the verdict `AWAITING-SELECTION`, and the answer starts a new run. Do not write 30 plans nobody asked for. If running non-interactively (no user available to choose), write plans for the top 3–5 by leverage and record that default in `plans/README.md`.
 
 ### Phase 4 — Write the plans
 

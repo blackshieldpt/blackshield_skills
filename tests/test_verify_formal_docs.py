@@ -306,6 +306,10 @@ class VerifyFormalDocsTests(unittest.TestCase):
     def once(self, text: str, sentence: str) -> None:
         self.assertEqual(text.count(sentence), 1, sentence)
 
+    def test_a_fork_clone_counts_every_ref_as_off_upstream(self) -> None:
+        self.assertIn("and so it does when a remote other than `origin` exists (in a fork's clone `origin` is the fork), "
+                      "unless the user says in this session which remote is upstream.", self.skill)
+
     def test_writes_only_verification(self) -> None:
         for sentence in (RULE1_FIRST, RULE1_WRITES, RULE1_COMMIT, RULE1_GITIGNORE, RULE1_SIDE):
             self.once(self.skill, sentence)

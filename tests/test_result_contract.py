@@ -148,7 +148,23 @@ def bullets(text: str, heading: str) -> list[str]:
     return [line[2:] for line in section.splitlines() if line.startswith("- ")]
 
 
+QA_RERUN = ("`INCONCLUSIVE` and `NOT-RUN`: `needs-decision` when the report names a reason that a run at the same commit "
+            "would give again:")
+
+
 class ResultContractTests(unittest.TestCase):
+    def test_rerun_reasons_selection_and_targets(self) -> None:
+        table = skills_table()
+        self.assertTrue(table["qa"][6].startswith(QA_RERUN), table["qa"][6])
+        self.assertTrue(table["qa"][6].endswith("or there are zero criteria; else `not-run`; `ROLLBACK-FAILED`: `stop-condition`"))
+        self.assertIn('a command the step needs is not declared ("no `<name>` command in project rules"), a criterion is not '
+                      'black-box testable, a test command is uncovered or no `suite` is declared,', table["qa"][6])
+        self.assertIn("the report ends there with the verdict `AWAITING-SELECTION`, and the answer starts a new run",
+                      read(CODING / "improve" / "SKILL.md"))
+        self.assertEqual(table["verify-formal"][3], "`path:`")
+        self.assertIn("so it lists no `issue:`", read(CODING / "verify-formal" / "SKILL.md"))
+        self.assertIn("(a no ends the run with the verdict `DECLINED`, filing nothing)", read(CODING / "file-issue" / "SKILL.md"))
+
     def test_contract_exists(self) -> None:
         self.assertTrue(CONTRACT.is_file())
         text = read(CONTRACT)
