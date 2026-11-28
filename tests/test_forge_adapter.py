@@ -1090,6 +1090,35 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual([item["number"] for item in self.json(result)], list(range(1, 51)))
         self.assertEqual(len(result.http), 2)
 
+    def test_gitea_issue_and_label_lists_survive_a_server_page_cap(self):
+        issues = [
+            {
+                "number": n,
+                "title": f"Issue {n}",
+                "body": "",
+                "state": "open",
+                "labels": [],
+                "html_url": f"https://git.company.tld/acme/widgets/issues/{n}",
+                "user": {"login": "dev"},
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for n in range(1, 31)
+        ]
+        labels = [{"id": n, "name": f"l{n}", "color": "ffffff", "description": ""} for n in range(1, 31)]
+
+        def http(method, url, body):
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            page, size = int(query["page"][0]), min(int(query["limit"][0]), 20)
+            listed = issues if "/issues" in url else labels
+            return listed[(page - 1) * size : page * size]
+
+        result = self.invoke(["issue", "list", "--limit", "100"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual([item["number"] for item in self.json(result)], list(range(1, 31)))
+        result = self.invoke(["label", "list"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual([item["name"] for item in self.json(result)], [f"l{n}" for n in range(1, 31)])
+
     def test_pr_view_github_splits_cross_repo_closing_issues(self):
         def ref(number, repo=None):
             item = {"number": number}

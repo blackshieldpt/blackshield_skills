@@ -9,10 +9,12 @@ The format is documented in factory-policy.md next to this file.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import subprocess
 import sys
+import unicodedata
 
 LEVELS = ["pr", "merge"]
 ITEMS = ["issue", "plan", "prove"]
@@ -38,14 +40,49 @@ class RefError(Exception):
     pass
 
 
+# Leading whitespace and the quote and list markers in front of a line's text.
+CONTAINERS = re.compile(r"[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*")
+# An HTML tag or comment, quoted attribute values included (an autolink and `< x >` show as text);
+# and a line that is an ATX heading.
+TAG = re.compile(r"<(?![A-Za-z][A-Za-z0-9+.-]{1,31}:)(?=[A-Za-z/!?])(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+ATX = re.compile(r"[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*#{1,6}(?:[ \t]|$)")
+
+
 def section(text: str) -> list[tuple[int, str]] | None:
     # Only CR and LF end a line: splitlines() would also split on U+2028 and other
     # characters that a reader sees inside one line.
     if text.startswith("\ufeff"):
         text = text[1:]  # renderers drop a leading byte order mark
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for i, line in enumerate(lines):
+        # A heading a reader sees that mentions Factory and is not the exact line could hide the
+        # section, and read_rules would then read AGENTS.md. A line is heading-like when, past its
+        # quote and list markers, it starts with #, when the next line underlines it, or when it
+        # holds an HTML heading tag (an underlined heading is the whole paragraph above the line); its
+        # letters, tags and link targets stripped and entities decoded and NFKC-normalised, must then
+        # not contain factory or a seven-letter non-ASCII look-alike.
+        if line.rstrip() == "## Factory":
+            continue
+        rest = line[CONTAINERS.match(line).end():]
+        below = lines[i + 1][CONTAINERS.match(lines[i + 1]).end():] if i + 1 < len(lines) else ""
+        setext = rest.strip() and re.fullmatch(r"(?:=+|-+)[ \t]*", below)
+        if rest.startswith("#") or setext or re.search(r"</?h[1-6]", line, re.I):
+            first = i
+            while setext and first > 0 and lines[first - 1].strip(" \t") and not ATX.match(lines[first - 1]):
+                first -= 1
+            shown = re.sub(TAG, "", "\n".join(lines[first:i + 1]))
+            shown = re.sub(r"\]\([^)]*\)|\]\[[^\]]*\]", "]", shown)  # a link shows its text, not its target
+            letters = unicodedata.normalize("NFKC", html.unescape(shown))
+            letters = "".join(c for c in letters if c.isalpha()).casefold()
+            windows = (letters[k:k + 7] for k in range(len(letters) - 6))
+            if "factory" in letters or any(not w.isascii() and all(not c.isascii() or c == f for c, f in zip(w, "factory"))
+                                           for w in windows):
+                raise PolicyError(f"line {i + 1}: a heading that mentions factory must be exactly the line ## Factory")
     starts = [i for i, line in enumerate(lines) if line.rstrip() == "## Factory"]
     if not starts:
+        for i, line in enumerate(lines):
+            if re.search(r"</?h[1-6]", line, re.I):  # an HTML heading split over lines could read Factory
+                raise PolicyError(f"line {i + 1}: an HTML heading in a file with no ## Factory line")
         return None
     start = starts[0]
     # A renderer may hide or show as code what follows a fence, HTML or a comment, so the
@@ -286,7 +323,13 @@ def read_rules(repo_dir: str, ref: str, git=None) -> tuple[str, str] | None:
         raise RefError(f"ref not found: {ref}")
     for name in RULE_FILES:
         code, text = git(["show", f"{ref}:{name}"])
-        if code == 0 and section(text) is not None:
+        if code != 0:
+            continue
+        try:
+            found = section(text)
+        except PolicyError as exc:
+            raise PolicyError(f"{name}, {exc}") from None
+        if found is not None:
             return name, text
     return None
 

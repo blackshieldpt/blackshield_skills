@@ -1018,6 +1018,7 @@ def _paginate(
     params: dict[str, Any],
     limit: int,
     until_empty: bool = False,
+    learn_cap: bool = False,
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     page_size = min(limit, DEFAULT_LIMIT)
@@ -1036,7 +1037,7 @@ def _paginate(
                 raise ForgeError(EXIT_FAILED, f"{path}: the server ignores `page`; list incomplete")
             break
         items.extend(batch)
-        if until_empty and page == 1:
+        if (until_empty or learn_cap) and page == 1:
             # A server cap below `page_size` shortens every page; the first page shows the cap.
             full = len(batch)
         if len(batch) < full:
@@ -1113,7 +1114,7 @@ def _gitea_issue_list(
         params["q"] = search
     if label:
         params["labels"] = label
-    items = [_norm_issue_gitea(item) for item in _paginate(ctx, _repo_path(ctx, "/issues"), params, limit)]
+    items = [_norm_issue_gitea(item) for item in _paginate(ctx, _repo_path(ctx, "/issues"), params, limit, learn_cap=True)]
     if label and any(label not in item["labels"] for item in items):
         # Gitea drops a label name the repository lacks from the filter and lists everything.
         if label not in {entry.get("name") for entry in _gitea_labels(ctx, 1000)}:
@@ -1134,7 +1135,7 @@ def _gitea_issue_view(ctx: Context, number: int) -> dict[str, Any]:
 
 
 def _gitea_labels(ctx: Context, limit: int) -> list[dict[str, Any]]:
-    return _paginate(ctx, _repo_path(ctx, "/labels"), {}, limit)
+    return _paginate(ctx, _repo_path(ctx, "/labels"), {}, limit, learn_cap=True)
 
 
 def _gitea_resolve_labels(

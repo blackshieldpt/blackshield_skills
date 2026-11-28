@@ -128,6 +128,56 @@ class FactoryPolicyTest(unittest.TestCase):
         self.assertEqual(fp.parse("# Title\n## QA\n- suite: make test\n"),
                          {"enabled": False, "reason": "no ## Factory section"})
 
+    def test_a_heading_that_mentions_factory_must_be_the_exact_line(self):
+        for line in (" ## Factory", "##  Factory", "##\tFactory", "## Factory ##", "# Factory", "### factory",
+                     "Factory\n=======", "Factory\n---", "## *Factory*", "## `Factory`", "## F\\actory", "## &#70;actory",
+                     "Factory\n===", "## \uff26\uff41\uff43\uff54\uff4f\uff52\uff59", "## F\u0430ct\u043ery", "<h2>Factory</h2>",
+                     "## Fac&shy;tory", "## \u24bbactory", "> ## Factory", "- ## Factory", "1. Factory\n===",
+                     "## [Factory](x)", "## Factory {#id}", "## Factory :gear:", "## Factory setup", "> - ## Factory",
+                     "## Factory notes", "## The f\u0430ctory", "1. ## Factory", "> Factory\n> ===", "## Fac<b></b>tory",
+                     "## [Fac](x)tory", "## Fac[](x)tory", "## [Fac][a]tory", '## Fac<span title="a>b">tory</span>',
+                     "## <1 Factory>", "## < Factory >", "## <https://Factory>"):
+            with self.subTest(line=line):
+                with self.assertRaises(fp.PolicyError) as caught:
+                    fp.section("intro\n" + line + "\n- enabled: yes\n")
+                self.assertEqual(str(caught.exception),
+                                 "line 2: a heading that mentions factory must be exactly the line ## Factory")
+        with self.assertRaises(fp.PolicyError) as caught:
+            fp.section("intro\n\nFac<!--\n-->tory\n===\n- enabled: yes\n")  # an underline makes its paragraph the heading
+        self.assertEqual(str(caught.exception), "line 4: a heading that mentions factory must be exactly the line ## Factory")
+        for text, at in (("intro\n\nFac\n\u00a0\ntory\n===\n- enabled: yes\n", 5),  # a no-break space line is not blank
+                         ("intro\n\n#Fac<!--\n-->tory\n===\n- enabled: yes\n", 4)):  # #Fac is no ATX heading
+            with self.subTest(text=text):
+                with self.assertRaises(fp.PolicyError) as caught:
+                    fp.section(text)
+                self.assertEqual(str(caught.exception), f"line {at}: a heading that mentions factory must be exactly the line ## Factory")
+        for text in ("intro\n<h2>Fac\ntory</h2>\n- enabled: yes\n", "intro\n<h2>\nFactory\n</h2>\n"):
+            with self.subTest(text=text):
+                with self.assertRaises(fp.PolicyError) as caught:
+                    fp.section(text)
+                self.assertEqual(str(caught.exception), "line 2: an HTML heading in a file with no ## Factory line")
+        self.assertIsNone(fp.section("intro\n<hr>\n<p>no heading</p>\n"))
+        files = {"AGENTS.md": BASE}
+
+        def git(args):
+            if args[0] == "rev-parse":
+                return 0, ""
+            name = args[1].split(":", 1)[1]
+            return (0, files[name]) if name in files else (128, "")
+        for text in (" ## Factory\n- enabled: no\n", "<h2>Factory</h2>\n- enabled: no\n", "<H2>Fac\ntory</H2>\n- enabled: no\n"):
+            files["CLAUDE.md"] = text
+            with self.subTest(claude=text[:16]):
+                with self.assertRaises(fp.PolicyError):
+                    fp.read_rules(".", "origin/main", git=git)
+        for text in (BASE.replace("## Factory", "## Factory  "), "Factory\n" + BASE, "The factory merges what it classified.\n" + BASE,
+                     "## F\u00fcrsten\n" + BASE, BASE + "## Notes\n<h2>Fac\ntory</h2>\n", "- Factory: see below\n" + BASE,
+                     BASE + "## Notes\nsee below\n---\n", "When a < b and c > d, the factory waits.\n" + BASE):  # an underlined paragraph ends at a heading above it
+            with self.subTest(text=text[:20]):
+                try:
+                    fp.parse(text)
+                except fp.PolicyError as error:
+                    self.fail(f"refused: {error}")
+
     def test_merge_staging_was_removed(self):
         with self.assertRaises(fp.PolicyError) as caught:
             fp.parse(BASE + "- class x: item issue, unprotected -> merge+staging\n")

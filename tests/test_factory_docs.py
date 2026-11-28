@@ -145,7 +145,8 @@ class FactoryDocsTest(unittest.TestCase):
                      'systemctl list-units --all --no-legend --quiet "factory-step-$repo.service" | grep -q . && exit 75',
                      "`sysctl -n kernel.yama.ptrace_scope` prints 1 or more", "| `FACTORY_STEP_LOGIN` |",
                      'if [ "${2-}" = --remove ]; then remove=1; shift; fi',
-                     'test -z "$remove" || exec rm -rf --one-file-system -- "$dir"', "- `release <N>` clears"):
+                     'test -z "$remove" || exec rm -rf --one-file-system -- "$dir"', "- `release <N>` clears",
+                     "when the forge refuses to remove the label the release still holds: it exits 0 and says to remove the label by hand"):
             self.assertIn(name, text)
         self.assertIn("`references/runtime.md`", SKILL.read_text(encoding="utf-8"))
         self.assertNotIn("claude -p '/coding:qa gate deploy'", text)
@@ -179,6 +180,11 @@ class FactoryDocsTest(unittest.TestCase):
                 "A `factory:needs-human` label anyone else removed is added back.",
                 "the pull request recorded for the item in `factory-heads` (never one a label names)",
                 "that merge commit must be the item's latest line in `factory-merges`",
+                "Likewise `qa accept` must report the item's latest line in `factory-merges` as its `sha:` when there is one",
+                "the engine writes the record before it changes a label or posts an escalation comment, so a refused label never "
+                "changes the item's state, and an item whose escalation the forge refuses is escalated in the record all the same",
+                "When 1000 issues or more carry one kind label, the tick reads the first 1000 the forge lists and says so",
+                "the tick's report asks a person to rebase the pull request and merge it",
                 "the tick's report says that the item's merged change is ready for a person's `qa gate deploy`"):
             with self.subTest(sentence=sentence[:40]):
                 self.assertIn(sentence, states)
@@ -191,6 +197,17 @@ class FactoryDocsTest(unittest.TestCase):
                 self.assertIn(sentence, runtime)
         self.assertIn("and any tick whose environment holds `FACTORY_MERGE_TOKEN`, also needs `FACTORY_STEP_RUNNER`", skill)
         self.assertIn("Only their label events count", flat(read(SHARED_POLICY)))
+        for sentence in ("A heading that mentions `Factory` and is not exactly the line `## Factory` is an error too",
+                         "past leading whitespace and any quote or list markers",
+                         "An underlined heading is the whole paragraph above the underline.",
+                         "after stripping tags (quoted attributes and comments included) and link targets, decoding entities and NFKC "
+                         "normalisation",
+                         "such as `## Factory setup`, must be renamed: a false refusal accepted on purpose",
+                         "such as a list item above a rule or a front-matter line above its closing `---`",
+                         "A file with no `## Factory` line that holds an HTML heading tag anywhere is refused too",
+                         "the tick's report names the file and the line it read the section from"):
+            self.assertIn(sentence, flat(read(SHARED_POLICY)))
+        self.assertNotIn("`resolve-issue` rebases next", flat(read(STATES)))
 
     def test_comments_reverts_and_deploys_are_documented(self):
         states, runtime = flat(read(STATES)), flat(read(RUNTIME))

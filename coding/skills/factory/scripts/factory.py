@@ -78,6 +78,8 @@ ROUTINES = {
     "qa-main": ("qa", "main", "/coding:qa main", False),
     "improve": ("improve", "audit", "/coding:improve", True),
 }
+REBASE = ("The pull request conflicts with the default branch or its head moved: a person rebases it and merges it, "
+          "because no step rebases a pull request and the factory merges only a head it classified.")
 STALE_DAYS = 7
 CLEANUP_MAX = 50
 ITEM_LABEL = re.compile(r"^factory:(pr|revert-pr|plan|h|runs|shadow-level):[A-Za-z0-9+._-]+$")
@@ -311,21 +313,25 @@ class Env:
         if re.match(r"^https?://[^/]*@", url):
             raise Stop("stop-condition", "origin's URL carries credentials; use an https URL without them and a credential helper")
         place = tempfile.mkdtemp(prefix="factory-step-", dir=os.environ.get("FACTORY_EXCHANGE_DIR") or None)
-        for sub in ("in", "out"):
-            os.mkdir(os.path.join(place, sub))
-        if not probe:
-            self.git("bundle", "create", "-q", os.path.join(place, "in", "main.bundle"), f"refs/remotes/origin/{main}")
-            Path(place, "in", "main").write_text(main + "\n", encoding="utf-8")
-            Path(place, "in", "remote").write_text(url + "\n", encoding="utf-8")
-            Path(place, "in", "plan-dirs").write_text("".join(n + "\n" for n in names), encoding="utf-8")
-            for name in names:
-                if os.path.isdir(os.path.join(root, name)):
-                    shutil.copytree(os.path.join(root, name), os.path.join(place, "in", name), symlinks=True)
-        for dirpath, dirnames, filenames in os.walk(place):  # the step identity shares the group
-            os.chmod(dirpath, 0o2770)
-            for name in filenames:
-                if not os.path.islink(os.path.join(dirpath, name)):
-                    os.chmod(os.path.join(dirpath, name), 0o660)
+        try:
+            for sub in ("in", "out"):
+                os.mkdir(os.path.join(place, sub))
+            if not probe:
+                self.git("bundle", "create", "-q", os.path.join(place, "in", "main.bundle"), f"refs/remotes/origin/{main}")
+                Path(place, "in", "main").write_text(main + "\n", encoding="utf-8")
+                Path(place, "in", "remote").write_text(url + "\n", encoding="utf-8")
+                Path(place, "in", "plan-dirs").write_text("".join(n + "\n" for n in names), encoding="utf-8")
+                for name in names:
+                    if os.path.isdir(os.path.join(root, name)):
+                        shutil.copytree(os.path.join(root, name), os.path.join(place, "in", name), symlinks=True)
+            for dirpath, dirnames, filenames in os.walk(place):  # the step identity shares the group
+                os.chmod(dirpath, 0o2770)
+                for name in filenames:
+                    if not os.path.islink(os.path.join(dirpath, name)):
+                        os.chmod(os.path.join(dirpath, name), 0o660)
+        except BaseException:
+            shutil.rmtree(place, ignore_errors=True)  # nothing of a step is in it yet
+            raise
         return place
 
     def runner_uid(self, runner: list[str] | None = None) -> int | None:
@@ -603,12 +609,9 @@ def first_state(item: Item) -> str:
 def step_for(item: Item, main: str, docs: tuple[str, str] | None = None) -> tuple[str, str, str]:
     """docs: (first parent, merge commit) of an issue's docs-only merge, accepted by qa main there."""
     n, plan = item.number, item.plan
-    resolve = f"{n}"
-    if item.flag("rebase"):
-        resolve = f"{n}: rebase pull request {item.pr} onto origin/{main} and push it"
     table = {
         ("issue", "proving"): ("verify-formal", "create", f"create issue {n}"),
-        ("issue", "resolving"): ("resolve-issue", "fix", resolve),
+        ("issue", "resolving"): ("resolve-issue", "fix", f"{n}"),
         ("issue", "accepting"): ("qa", "accept", f"accept issue {n}"),
         ("plan", "proving"): ("verify-formal", "create", f"create plan {plan}"),
         ("plan", "reviewing"): ("review-plan", "-", f"{plan}"),
@@ -746,6 +749,8 @@ class Tick:
         new = {l[len("factory:"):] for l in add if l in FLAG_LABELS}
         remove = [l for l in remove if l in item.labels and l not in add]
         add = [l for l in add if l not in item.labels]
+        item.flags = (item.flags - gone) | new
+        self.save(item)  # the record first: a label write the forge refuses changes no state
         if add or remove:
             for name in add:
                 self.ensure_label(name)
@@ -756,8 +761,15 @@ class Tick:
                 args += ["--remove-label", name]
             self.env.forge(*args)
             item.labels = (item.labels - set(remove)) | set(add)
-        item.flags = (item.flags - gone) | new
-        self.save(item)
+
+    def display(self, item: Item, add: list[str], remove: list[str]) -> None:
+        """A label change that only displays the record: a forge refusal is a note, and the tick goes on."""
+        try:
+            self.relabel(item, add, remove)
+        except Stop as exc:
+            if exc.reason == "auth":
+                raise
+            self.notes.append(f"issue {item.number}: its labels could not be changed; the next tick tries again")
 
     def set_state(self, item: Item, state: str, also: tuple = ()) -> None:
         old = [l for l in item.labels if l.startswith("factory:state:") or l.startswith("factory:runs:")]
@@ -787,10 +799,18 @@ class Tick:
         text = ("The factory stopped this item and needs a person. Why it stopped is in the factory's log on its host.\n\n"
                 "Remove the `factory:needs-human` label to let the factory run this step again.\n\n"
                 f"{mentions}\n")
-        self.comment(item.number, text)
         drop = [l for l in ("factory:claimed", "factory:merging") if l not in keep]
         drop += [l for l in item.labels if l.startswith("factory:runs:")]
+        # The record and the report first: a comment or label the forge refuses leaves the item escalated,
+        # its claim released, and the reason in the tick's report.
         item.runs, item.escalated = 0, int(self.env.now())
+        item.flags -= {l[len("factory:"):] for l in drop if l in FLAG_LABELS}
+        self.save(item)
+        self.notes.append(f"issue {item.number}: escalated ({reason}) at step `{step}`: `{prompt}`. {result} "
+                          f"To unblock: {UNBLOCK[reason]}" + (f" {extra}" if extra else ""))
+        if mark:
+            self.escalated = reason
+        self.comment(item.number, text)
         self.relabel(item, ["factory:needs-human"], drop)
         try:
             args = ["issue", "edit", str(item.number), "--repo", self.ctx["repo"]]
@@ -799,15 +819,10 @@ class Tick:
             self.env.forge(*args)
         except Stop:
             self.notes.append(f"issue {item.number}: could not assign the maintainers")
-        self.notes.append(f"issue {item.number}: escalated ({reason}) at step `{step}`: `{prompt}`. {result} "
-                          f"To unblock: {UNBLOCK[reason]}" + (f" {extra}" if extra else ""))
-        if mark:
-            self.escalated = reason
 
     def release(self, item: Item) -> None:
-        """Before a credential refusal stops the tick: the record first, then the labels, best effort."""
-        item.flags -= {"claimed", "merging"}
-        self.save(item)
+        """Before a credential refusal stops the tick: the record first (relabel writes it before any forge
+        call), then the labels, best effort."""
         try:
             self.relabel(item, [], ["factory:claimed", "factory:merging"])
         except Stop:
@@ -848,19 +863,30 @@ class Tick:
             if not self.ctx["login"]:
                 raise Stop("stop-condition", "the forge did not name the routine's identity")
         self.env.git("fetch", "-q", "origin", f"+refs/heads/{self.ctx['main']}:refs/remotes/origin/{self.ctx['main']}")
+        found = None
         try:
             found = policy_mod.read_rules(".", f"origin/{self.ctx['main']}", git=self.env.git_rc)
             self.policy = policy_mod.parse(found[1] if found else "")
         except policy_mod.PolicyError as exc:
-            raise Stop("stop-condition", f"the ## Factory policy at upstream main does not parse: {exc}") from None
+            where = f"{found[0]}, " if found else ""  # read_rules names the file in its own refusals
+            raise Stop("stop-condition", f"the ## Factory policy at upstream main does not parse: {where}{exc}") from None
         except policy_mod.RefError:
             raise Stop("stop-condition", "upstream main could not be read") from None
+        if found:  # the report names where the policy came from, so a person can check what they merged
+            line = next(i for i, text in enumerate(found[1].lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+                                                     .split("\n"), 1) if text.rstrip() == "## Factory")
+            self.notes.append(f"policy: the ## Factory section at line {line} of {found[0]} at origin/{self.ctx['main']}")
 
-    def listed(self, label: str) -> list[dict]:
+    def listed(self, label: str, complete: bool = False) -> list[dict]:
+        """The issues that carry label. A full list is a note (complete: a stop), so issues carrying a kind label
+        cannot stop every tick; the issues past it wait until fewer issues carry the label."""
         records = self.env.forge("issue", "list", "--repo", self.ctx["repo"], "--label", label,
                                  "--state", "all", "--limit", str(LIST_LIMIT))
         if len(records) >= LIST_LIMIT:
-            raise Stop("stop-condition", f"more than {LIST_LIMIT - 1} issues carry {label}")
+            if complete:
+                raise Stop("stop-condition", f"more than {LIST_LIMIT - 1} issues carry {label}")
+            self.notes.append(f"more than {LIST_LIMIT - 1} issues carry {label}; the factory read the first "
+                              f"{LIST_LIMIT} the forge listed, and the others wait")
         return [r for r in records if label in (r.get("labels") or [])]
 
     def accounts(self) -> None:
@@ -927,7 +953,10 @@ class Tick:
         entries, heads = self.env.item_records(self.git_dir), self.env.heads(self.git_dir)
         items, fresh = [], [Item(r) for n, r in sorted(seen.items()) if n not in entries]
         for number, entry in sorted(entries.items()):
-            if entry["state"] == "done" or (entry["escalated"] is not None and number not in seen):
+            if entry["state"] == "done":
+                continue
+            if entry["escalated"] is not None and number not in seen:
+                self.notes.append(f"issue {number}: escalated in the record and no longer carries its kind label; it waits")
                 continue
             record = seen.get(number)
             if record is None:
@@ -961,8 +990,6 @@ class Tick:
         except Stop as exc:
             if exc.reason == "auth":
                 raise
-            item.runs, item.escalated = 0, int(self.env.now())
-            self.save(item)
             self.notes.append(f"issue {item.number}: {why}; recorded as escalated, the forge refused the comment")
 
     def released(self, item: Item) -> bool:
@@ -980,7 +1007,7 @@ class Tick:
                 item.escalated = None
                 self.notes.append(f"issue {item.number}: a maintainer removed factory:needs-human; it runs again")
                 return True
-        self.relabel(item, ["factory:needs-human"], [])  # the label displays the record's escalation
+        self.display(item, ["factory:needs-human"], [])  # the label displays the record's escalation
         return False
 
     def admitted(self, item: Item) -> bool:
@@ -993,7 +1020,7 @@ class Tick:
             return False
         events, capped = self.events(item.number)
         if capped:
-            self.relabel(item, [], names)
+            self.display(item, [], names)
             self.notes.append(f"issue {item.number}: not admitted: it has more label events than the factory reads; "
                               f"its factory labels were removed")
             return False
@@ -1009,7 +1036,7 @@ class Tick:
         early = [n for n in names if n not in unseen and n not in foreign
                  and not (event_time(last[n].get("created_at")) or 0) > self.pins[n][1]]
         if foreign or early:
-            self.relabel(item, [], foreign + early)
+            self.display(item, [], foreign + early)
         if foreign:
             self.notes.append(f"issue {item.number}: not admitted: no maintainer added {', '.join(sorted(foreign))}")
         if early:
@@ -1121,9 +1148,18 @@ class Tick:
         except Stop as exc:
             if exc.reason == "auth":
                 raise
-            self.escalate(item, exc.reason, "-", None, mark=False)
+            reason = exc.reason
         except Exception:  # noqa: BLE001 - one item's failure must not stop the others
-            self.escalate(item, "stop-condition", "-", None, mark=False)
+            reason = "stop-condition"
+        if item.escalated is not None and item.saved == item_line(item.number, item.entry()):  # fn escalated it in the record, then the forge refused the comment or a label
+            self.notes.append(f"issue {item.number}: escalated in the record; the forge refused its comment or labels")
+            return None
+        try:
+            self.escalate(item, reason, "-", None, mark=False)
+        except Stop as exc:
+            if exc.reason == "auth":
+                raise
+            self.notes.append(f"issue {item.number}: escalated in the record; the forge refused its comment or labels")
         return None
 
     def merge_candidate(self, item: Item):
@@ -1175,6 +1211,9 @@ class Tick:
                 self.escalate(item, "needs-decision", "-", None)
                 return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
             if item.state not in (INITIAL[item.kind], "pr-open"):
+                if item.flag("rebase"):  # recorded by an earlier version, which asked resolve-issue to rebase
+                    self.escalate(item, "needs-decision", f"rebase pull request {item.pr}", None, extra=REBASE)
+                    return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
                 if not item.open and item.state != "accepting":
                     self.escalate(item, "needs-decision", "-", None)
                     return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
@@ -1237,12 +1276,8 @@ class Tick:
             self.escalate(item, "needs-decision", f"merge pull request {item.pr}: merged at a head the factory did not classify", None)
             return {"verdict": "ESCALATED", "artifacts": artifacts}
         moved = refused is not None and (refused.code == 5 or (refused.code == 1 and view.get("head_sha") != sha))
-        if moved and view.get("state") == "open" and not item.flag("merge-refused"):
-            self.relabel(item, ["factory:rebase", "factory:merge-refused"], ["factory:merging", "factory:claimed"])
-            self.set_state(item, "resolving")
-            self.notes.append(f"issue {item.number}: the forge refused the merge; resolve-issue rebases next")
-            return {"verdict": "STEPPED", "artifacts": artifacts}
-        self.escalate(item, "needs-decision", f"merge pull request {item.pr}", None)
+        self.escalate(item, "needs-decision", f"merge pull request {item.pr}", None,
+                      extra=REBASE if moved and view.get("state") == "open" else "")
         return {"verdict": "ESCALATED", "artifacts": artifacts}
 
     def step(self, item: Item) -> dict:
@@ -1343,6 +1378,8 @@ class Tick:
                 raise Stop("needs-decision", "qa main reported another commit than the merge it was asked to check")
             if self.docs and merged and self.docs[1] != merged:
                 raise Stop("needs-decision", "qa main checked another merge than the one the workspace recorded for this item")
+            if not self.docs and merged and f"sha:{merged}" not in typed:
+                raise Stop("needs-decision", "qa accept checked another commit than the merge the workspace recorded for this item")
         elif (item.kind, state) == ("plan", "executing"):
             branches = [t[7:] for t in typed if t.startswith("branch:")]
             if len(branches) != 1 or not re.fullmatch(rf"advisor/{item.plan}-[A-Za-z0-9._-]+", branches[0]):
@@ -1354,7 +1391,7 @@ class Tick:
                          f"Opened by coding:factory for a person to review and merge. Tracking issue #{item.number}.\n")
         elif (item.kind, state) == ("plan", "reconciling"):
             status = plan_status(self.root if self.isolated else self.work, item.plan)
-            if not re.match(r"^DONE\b.*\bmerged\b", status):
+            if not re.match(r"^DONE\b(?!.*\bnot merged\b).*\bmerged\b", status):
                 raise Stop("needs-decision", "reconcile-plans did not record this plan as done and merged")
         elif (item.kind, state) == ("prove", "proving"):
             if self.isolated:
@@ -1519,7 +1556,7 @@ def cmd_status(env: Env) -> str:
                     flags = [f for f in ("claimed", "needs-human", "merging") if item.flag(f)]
                     rows.append(f"- issue {item.number}: {item.kind or 'invalid'}, {item.state or '-'}"
                                 + (f", {', '.join(flags)}" if flags else ""))
-        body = "\n".join(rows) or "- no factory items"
+        body = "\n".join(rows + [f"- {n}" for n in tick.notes]) or "- no factory items"
         return f"Factory status\n\n{body}\n\n{block_text('status', 'REPORTED', [], 'none')}"
     except Stop as exc:
         return f"Status stopped: {exc}\n\n{block_text('status', 'STOPPED', [], exc.reason)}"
@@ -1576,7 +1613,13 @@ def run_release(env: Env, number: int) -> tuple[str, int]:
     record = env.forge("issue", "view", str(number), "--repo", tick.ctx["repo"])
     item = Item.from_record(record, entry, None)
     item.escalated = None
-    tick.relabel(item, [], ["factory:needs-human"])
+    try:
+        tick.relabel(item, [], ["factory:needs-human"])  # the record first, so the release holds without the label
+    except Stop as exc:
+        if exc.reason == "auth":
+            raise
+        return (f"release: issue {number} runs again on the next tick; the forge refused to remove "
+                "factory:needs-human, which only displays the escalation, so remove it by hand"), 0
     return f"release: issue {number} runs again on the next tick", 0
 
 
@@ -1587,7 +1630,7 @@ def run_cleanup(env: Env) -> tuple[str, int]:
     repo = tick.ctx["repo"]
     cutoff = (datetime.date.fromisoformat(env.today()) - datetime.timedelta(days=STALE_DAYS)).isoformat()
     names = sorted(l.get("name", "") for l in env.forge("label", "list", "--repo", repo, "--limit", str(LIST_LIMIT)))
-    carried = {l for k in KINDS for r in tick.listed(f"factory:{k}") for l in (r.get("labels") or [])}
+    carried = {l for k in KINDS for r in tick.listed(f"factory:{k}", complete=True) for l in (r.get("labels") or [])}
     stale = []
     for name in names:
         day = re.fullmatch(r"factory:day:(\d{4}-\d{2}-\d{2})", name)

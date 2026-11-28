@@ -114,6 +114,7 @@ class FakeEnv(factory.Env):
         self.on_merge = None
         self.fail_assign = False
         self.edit_error = None
+        self.edit_errors = {}  # issue number -> the error its label edits raise
         self.step_runner, self.probe_uid = list(step_runner), probe_uid
         self.config = {"factory.workspace": workspace, "user.name": identity[0], "user.email": identity[1]}
         self.places, self.fetched, self.merge_log = [], [], []
@@ -316,6 +317,8 @@ class FakeEnv(factory.Env):
         if args[:2] == ("issue", "edit"):
             if self.edit_error:
                 raise self.edit_error
+            if int(args[2]) in self.edit_errors:
+                raise self.edit_errors[int(args[2])]
             issue = self.issues[int(args[2])]
             rest = list(args[3:])
             while rest:
@@ -440,6 +443,17 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("STOPPED", "not-run"))
         self.assertEqual(env.prompts, [])
 
+    def test_a_policy_refusal_names_the_file_and_line(self):
+        for text, why in ((POLICY.format(mode="live", per_day=5).replace("## Factory", "> ## Factory"),
+                           "CLAUDE.md, line 1: a heading that mentions factory must be exactly the line ## Factory"),
+                          ("intro\n" + POLICY.format(mode="live", per_day=5) + "- level: x\n",
+                           "CLAUDE.md, line 11: not a policy line")):
+            with self.subTest(why=why):
+                env = FakeEnv([issue(7, "factory:issue")], policy=text)
+                self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
+                self.assertIn(f"the ## Factory policy at upstream main does not parse: {why}", self.out)
+                self.assertEqual(env.prompts, [])
+
     def test_internal_error_still_ends_in_a_block(self):
         env = FakeEnv([issue(7, "factory:issue")])
         env.forge = mock.Mock(side_effect=RuntimeError("boom"))
@@ -459,6 +473,7 @@ class FactoryTest(unittest.TestCase):
                       prs={"31": pr()})
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
         self.assertIn(("git", "show", "origin/main:CLAUDE.md"), env.calls)  # the policy at upstream main, never the checkout's
+        self.assertIn("- policy: the ## Factory section at line 1 of CLAUDE.md at origin/main", self.out)
         work = env.work
         self.assertEqual(os.path.dirname(work), os.path.dirname(env.root))
         self.assertEqual(len(env.places), 1)
@@ -662,18 +677,21 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("issue 7: escalated (needs-decision)", self.out)
         self.assertEqual(env.merges, [])
 
-    def test_refused_merge_rebases_once_then_escalates(self):
+    def test_refused_merge_escalates_for_a_person_to_rebase(self):
         env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=5,
                       replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31")])
-        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
-        self.assertIn("factory:state:resolving", env.labels(7))
-        self.assertIn("factory:rebase", env.labels(7))
-        self.tick(env)
-        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 7: rebase pull request 31 onto origin/main and push it")
-        self.assertIn("factory:state:pr-open", env.labels(7))
-        self.assertNotIn("factory:rebase", env.labels(7))
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
-        self.assertEqual(len(env.merges), 2)
+        self.assertIn("factory:state:pr-open", env.labels(7))
+        self.assertFalse({"factory:rebase", "factory:merge-refused"} & env.labels(7))
+        self.assertIn(f"escalated (needs-decision) at step `pr-open`: `merge pull request 31`. Result: no valid result "
+                      f"block. To unblock: {factory.UNBLOCK['needs-decision']} {factory.REBASE}", self.out)
+        self.assertEqual((env.prompts, len(env.merges)), ([], 1))
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:pr:31", "factory:rebase")],
+                      prs={"31": pr()}, replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:7 pr:31")])
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))  # recorded by an earlier version
+        self.assertEqual(env.prompts, [])
+        self.assertIn(f"`rebase pull request 31`. Result: no valid result block. To unblock: "
+                      f"{factory.UNBLOCK['needs-decision']} {factory.REBASE}", self.out)
 
     def test_rebase_landing_is_refused_with_net_change_conditions(self):
         env = FakeEnv([pr_open()], prs={"31": pr()})
@@ -710,8 +728,9 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(env.intents, set())
         env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)
         env.on_merge = lambda: env.prs["31"].update(head_sha="9" * 40)
-        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
-        self.assertIn("factory:rebase", env.labels(7))
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertNotIn("factory:rebase", env.labels(7))
+        self.assertIn(factory.REBASE, self.out)
         self.assertEqual(env.intents, set())
         env = FakeEnv([pr_open()], prs={"31": pr()}, merge_error=1)
         env.on_merge = lambda: env.prs["31"].update(merged=True, state="merged")
@@ -822,7 +841,7 @@ class FactoryTest(unittest.TestCase):
 
     def test_found_merged_at_the_classified_head_moves_on(self):
         env = FakeEnv([pr_open(7, HEAD, "factory:merging")], prs={"31": pr(merged=True, state="merged", merge_commit="e" * 40)},
-                      replies=[block("qa", "accept", "ACCEPT", "sha:" + SHA + " issue:7") + "QA-VERDICT: accept ACCEPT " + SHA + "\n"])
+                      replies=[block("qa", "accept", "ACCEPT", "sha:" + MERGE + " issue:7") + "QA-VERDICT: accept ACCEPT " + MERGE + "\n"])
         env.intents.add(("7", "31", SHA))
         self.tick(env)
         labels = env.labels(7)
@@ -898,9 +917,9 @@ class FactoryTest(unittest.TestCase):
         self.assertIn("factory:state:done", env.labels(7))
         self.assertIn("- issue 7: accepted; the factory does not deploy, and its merged change is ready for a "
                       "person's `qa gate deploy`", self.out)
+        accept = block("qa", "accept", "ACCEPT", "sha:" + MERGE + " issue:7") + "QA-VERDICT: accept ACCEPT " + MERGE + "\n"
         env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31", "factory:merge-refused")],
-                      prs={"31": pr(merged=True, state="merged")},
-                      replies=[block("qa", "accept", "ACCEPT", "sha:" + SHA + " issue:7") + "QA-VERDICT: accept ACCEPT " + SHA + "\n"])
+                      prs={"31": pr(merged=True, state="merged")}, replies=[accept])
         env.issues[7]["labels"].remove("factory:merge-refused")
         env.merge_log = [("b" * 40, 7, "merge"), ("c" * 40, 8, "merge"), ("e" * 40, 7, "merge")]
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
@@ -910,6 +929,17 @@ class FactoryTest(unittest.TestCase):
         self.assertNotIn(HEAD, labels)
         self.assertEqual(env.closed, [7])
         self.assertEqual((env.item(7) or {}).get("flags"), set())
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31")],
+                      prs={"31": pr(merged=True, state="merged")}, replies=[accept.replace(MERGE, "b" * 40)])
+        env.merge_log = [("b" * 40, 7, "merge"), ("e" * 40, 7, "merge")]  # qa accept checked an older merge
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
+        self.assertNotIn("factory:state:done", env.labels(7))
+        self.assertIn("qa accept checked another commit than the merge the workspace recorded for this item", self.out)
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31")],
+                      prs={"31": pr(merged=True, state="merged")}, replies=[accept])
+        env.merge_log = [("e" * 40, 7, "merge")]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertIn("factory:state:done", env.labels(7))
 
     def test_closed_pull_request_escalates(self):
         env = FakeEnv([pr_open()], prs={"31": pr(state="closed")})
@@ -931,6 +961,93 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
         self.assertIn("factory:needs-human", env.labels(7))
         self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 8")
+
+    def test_a_refused_label_write_stops_only_that_issue(self):
+        refused = factory.Stop("stop-condition", "forge.py issue edit exited 1", 1)
+        reply = block("resolve-issue", "fix", "STOPPED", escalate="not-run")
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human"), issue(5, "factory:issue")],
+                      replies=[reply])
+        env.issues[7]["labels"].remove("factory:needs-human")
+        env.events[7] = [escalated(env.clock - 3600), unlabelled("mallory", env.clock - 60)]
+        env.edit_errors[7] = refused
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 5")
+        self.assertIn("- issue 7: its labels could not be changed; the next tick tries again", self.out)
+        env = FakeEnv([issue(4, "factory:issue"), issue(5, "factory:issue")], replies=[reply])
+        env.events[4] = [added("mallory", "factory:issue", env.clock - 5400)]
+        env.edit_errors[4] = refused
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 5")
+        self.assertIn("- issue 4: its labels could not be changed; the next tick tries again", self.out)
+        env = FakeEnv([issue(4, "factory:issue"), issue(5, "factory:issue")], replies=[reply])
+        env.events[4] = factory.Stop("stop-condition", "forge.py issue events exited 6", 6)
+        env.edit_errors[4] = refused
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 5")
+        self.assertIn("- issue 4: its labels could not be changed; the next tick tries again", self.out)
+        env = FakeEnv([pr_open(), issue(8, "factory:issue", "factory:state:resolving")], prs={"31": pr(state="closed")},
+                      replies=[reply, reply])
+        env.comment_errors[7] = refused
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 8")
+        self.assertIn("- issue 7: escalated in the record; the forge refused its comment or labels", self.out)
+        self.assertIn("- issue 7: escalated (needs-decision) at step `pr-open`: `pull request 31 was closed`.", self.out)
+        tried = [c for c in env.calls if c[:4] == ("forge", "issue", "comment", "7")]
+        self.assertEqual(len(tried), 1)  # escalated once: guarded() does not escalate again what poll() recorded
+        self.assertIsNotNone(env.item(7)["escalated"])  # the record first: the refused comment changes nothing
+        self.assertNotIn("factory:needs-human", env.labels(7))
+        self.assertEqual(self.outcome(env), ("ESCALATED", "cap-reached"))  # issue 8's second run; issue 7 waits
+        self.assertIn("factory:needs-human", env.labels(7))  # the next tick displays the record's escalation
+        self.assertEqual([c for c in env.calls if c[:4] == ("forge", "issue", "comment", "7")], tried)  # no second escalation
+        self.assertNotIn("issue 7: escalated", self.out)
+        env = FakeEnv([issue(8, "factory:issue", "factory:state:resolving"), issue(5, "factory:issue")], replies=[reply])
+        env.edit_errors[8] = refused
+        self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
+        self.assertEqual((env.prompts, env.item(8)["flags"]), ([], {"claimed"}))  # the record changed first
+        self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
+        self.assertIsNotNone(env.item(8)["escalated"])
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 5")
+        env = FakeEnv([pr_open(7, HEAD, "factory:merging")], prs={"31": pr(state="closed")})
+        env.comment_errors[7] = refused
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertIn("pull request 31 was closed", self.out)  # the reason reaches the report before the comment
+        self.assertEqual((env.item(7)["escalated"] is not None, env.item(7)["flags"]), (True, set()))
+        auth = factory.Stop("auth", "the forge refused the credentials", 3)
+        env = FakeEnv([issue(4, "factory:issue"), issue(5, "factory:issue")], replies=[reply])
+        env.events[4] = [added("mallory", "factory:issue", env.clock - 5400)]
+        env.edit_errors[4] = auth  # a display-only write still stops on a refused credential
+        self.assertEqual(self.outcome(env), ("STOPPED", "auth"))
+        self.assertEqual(env.prompts, [])
+        env = FakeEnv([pr_open()], prs={"31": factory.Stop("stop-condition", "forge.py pr view exited 1", 1)})
+        env.comment_errors[7] = auth  # so does a guarded escalation
+        self.assertEqual(self.outcome(env), ("STOPPED", "auth"))
+        env = FakeEnv([pr_open()], prs={"31": factory.Stop("stop-condition", "forge.py pr view exited 1", 1)})
+        env.comment_errors[7] = refused  # the poll failed, and its escalation's comment too: the record holds it
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertIn("- issue 7: escalated in the record; the forge refused its comment or labels", self.out)
+        self.assertIsNotNone(env.item(7)["escalated"])
+
+    def test_a_record_write_that_fails_is_not_reported_as_written(self):
+        env = FakeEnv([pr_open()], prs={"31": pr(state="closed")})
+        write = env.record_item
+
+        def refuse(git_dir, line):
+            if line.startswith("7 "):
+                raise OSError(28, "No space left on device")
+            write(git_dir, line)
+        env.record_item = refuse
+        self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
+        self.assertIn("internal error", self.out)
+        self.assertNotIn("escalated in the record", self.out)
+        self.assertIsNone((env.item(7) or {"escalated": None})["escalated"])
+
+    def test_an_escalated_record_without_its_kind_label_is_reported(self):
+        env = FakeEnv([issue(7, "factory:state:resolving", "factory:needs-human")])
+        env.set_item(7, "issue", "resolving", escalated=int(env.clock) - 3600)
+        self.assertEqual(self.outcome(env), ("IDLE", "none"))
+        self.assertIn("- issue 7: escalated in the record and no longer carries its kind label; it waits", self.out)
+        self.assertEqual(env.prompts, [])
 
     def test_auth_failure_is_not_absorbed(self):
         env = FakeEnv([pr_open()], prs={"31": factory.Stop("auth", "the forge refused the credentials", 3)})
@@ -1244,7 +1361,8 @@ class FactoryTest(unittest.TestCase):
 
     def test_reconcile_decision_escalates_only_for_this_plan(self):
         for status, expected in (("DONE (2026-11-20, merged)", "factory:state:accepting"),
-                                 ("BLOCKED (2026-11-20)", "factory:needs-human")):
+                                 ("BLOCKED (2026-11-20)", "factory:needs-human"),
+                                 ("DONE — `advisor/036-x` @ `abc1234`, not merged", "factory:needs-human")):
             with self.subTest(status=status):
                 env = FakeEnv([issue(9, "factory:plan", "factory:plan:036", "factory:state:reconciling")],
                               replies=[block("reconcile-plans", "-", "RECONCILED", "plan:037", escalate="needs-decision", vetting="n/a")])
@@ -1638,10 +1756,19 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
         self.assertEqual((env.prompts, env.item(7)), ([], None))
 
-    def test_full_list_stops(self):
-        env = FakeEnv([issue(n, "factory:issue") for n in range(1, factory.LIST_LIMIT + 1)])
-        self.assertEqual(self.outcome(env), ("STOPPED", "stop-condition"))
-        self.assertEqual(env.prompts, [])
+    def test_full_list_is_a_note(self):
+        env = FakeEnv([issue(n, "factory:issue") for n in range(1, factory.LIST_LIMIT + 1)], per_day=1,
+                      prs={"31": pr(head="fix/1-x", closing=(1,))},
+                      replies=[block("resolve-issue", "fix", "PR-OPEN", "issue:1 pr:31")])
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 1")
+        self.assertIn(f"- more than {factory.LIST_LIMIT - 1} issues carry factory:issue; the factory read the first "
+                      f"{factory.LIST_LIMIT} the forge listed, and the others wait", self.out)
+        self.assertIn("the factory read the first", factory.cmd_status(env))
+        out, code = factory.runtime(factory.run_cleanup, env)
+        self.assertEqual((code, out), (1, f"stopped (stop-condition): more than {factory.LIST_LIMIT - 1} issues carry "
+                                          "factory:issue"))
+        self.assertEqual(env.deleted_labels, [])
 
     def test_closed_item_in_a_working_state_escalates(self):
         env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", state="closed")])
@@ -1862,6 +1989,20 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual((code, out.strip()), (1, "release: issue 7 is not escalated"))
         code, out = self.run_main(FakeEnv([]), "release", "8")
         self.assertEqual((code, out.strip()), (1, "release: issue 8 is not escalated"))
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human")],
+                      replies=[block("resolve-issue", "fix", "STOPPED", escalate="not-run")])
+        env.edit_errors[7] = factory.Stop("stop-condition", "forge.py issue edit exited 1", 1)
+        code, out = self.run_main(env, "release", "7")
+        self.assertEqual((code, out.strip()), (0, "release: issue 7 runs again on the next tick; the forge refused to remove "
+                                                   "factory:needs-human, which only displays the escalation, so remove it by hand"))
+        self.assertIsNone(env.item(7)["escalated"])  # the record first: the release holds without the label
+        del env.edit_errors[7]
+        self.assertEqual(self.outcome(env), ("STEPPED", "none"))
+        self.assertEqual(env.prompts[0][0], "/coding:resolve-issue 7")
+        env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human")])
+        env.edit_errors[7] = factory.Stop("auth", "the forge refused the credentials", 3)
+        code, out = self.run_main(env, "release", "7")
+        self.assertEqual((code, out.strip()), (1, "stopped (auth): the forge refused the credentials"))  # not a refused label
 
     def test_cleanup_deletes_only_stale_labels(self):
         env = FakeEnv([issue(7, "factory:issue", "factory:pr:31", "factory:state:accepting", state="closed"),
@@ -2294,6 +2435,15 @@ class HostTest(unittest.TestCase):
                             factory.Env().drive("/coding:resolve-issue 7", 7.5, tmp, runner=[str(runner)])
                     else:
                         self.assertEqual(factory.Env().drive("/coding:resolve-issue 7", 7.5, tmp, runner=[str(runner)]), (None, None))
+
+    def test_an_exchange_that_cannot_be_filled_is_removed(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FACTORY_EXCHANGE_DIR": tmp}):
+            env = factory.Env()
+            env.git = mock.Mock(side_effect=["https://github.com/acme/w.git\n",
+                                             factory.Stop("stop-condition", "git bundle exited 128")])
+            with self.assertRaises(factory.Stop):
+                env.exchange("main", tmp, [])
+            self.assertEqual(os.listdir(tmp), [])
 
     def test_merge_intent_is_dropped_by_line(self):
         with tempfile.TemporaryDirectory() as tmp:
