@@ -6,8 +6,7 @@ copies of the listed plan directories) and reads <exchange>/out back. This scrip
 runs as the step identity (references/runtime.md wraps it in `systemd-run --uid`),
 so the engine's processes, its workspace and its merge credential stay out of
 reach. It clones the bundle into a private temporary directory, points `origin`
-at the forge (for a deploy, at the engine's bundle of the checked head) and
-`origin/HEAD` at `origin/<main>`, copies the plan directories in, runs the step's
+at the forge and `origin/HEAD` at `origin/<main>`, copies the plan directories in, runs the step's
 argv there with stdin closed, kills the step's process group when it ends or
 times out, prints the step's standard output, bundles every local branch into
 out/heads.bundle and copies the plan directories to out/. Exit status: the

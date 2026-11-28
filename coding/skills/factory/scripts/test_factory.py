@@ -31,7 +31,7 @@ _SPEC.loader.exec_module(factory)
 
 POLICY = (
     "## Factory\n- enabled: yes\n- mode: {mode}\n- protected-paths: token/**\n"
-    "- class fix-small: item issue, max-lines 150, tested, unprotected -> merge+staging\n"
+    "- class fix-small: item issue, max-lines 150, tested, unprotected -> merge\n"
     "- class fix: item issue -> pr\n- caps: step-runs 2\n- maintainers: @octo\n"
     "- budget: items-per-day {per_day}, usd-per-step 7.5\n"
 )
@@ -116,12 +116,11 @@ class FakeEnv(factory.Env):
         self.edit_error = None
         self.step_runner, self.probe_uid = list(step_runner), probe_uid
         self.config = {"factory.workspace": workspace, "user.name": identity[0], "user.email": identity[1]}
-        self.places, self.fetched, self.merge_log, self.deployed_sha = [], [], [], None
+        self.places, self.fetched, self.merge_log = [], [], []
         self.repo_labels, self.deleted_labels = [], []
         self.remote, self.tracked, self.not_on_main, self.busy = remote, set(tracked), set(), False
         self.revs = {}  # rev-parse answers by ref; every other ref resolves to SHA
         self.not_ancestor = set()  # (commit, target) pairs merge-base --is-ancestor answers 1 for
-        self.batch = ["b" * 40, "c" * 40, "d" * 40]  # rev-list --first-parent: the commits since the last deploy
         self.known_labels = {l for i in issues for l in i["labels"]} | factory.KIND_LABELS | {"factory:needs-human"}
         self.head_log = {}
         for i in issues if seed else ():
@@ -129,9 +128,8 @@ class FakeEnv(factory.Env):
             shas = [l[len("factory:h:"):] for l in i["labels"] if l.startswith("factory:h:")]
             if prs_:
                 self.head_log[i["number"]] = (prs_[0], shas[0] if shas else "-")
-        self.deploy_log, self.clock = None, 1_000_000.0
+        self.clock = 1_000_000.0
         self.intents = set()
-        self.accepted_log, self.rejected_log = set(), []
         self.events, self.exchange_removals, self.view_errors, self.comment_errors = {}, [], {}, {}
         self.item_lines = []
         self.label_ids = {}  # a label's forge id; a test changes one to stand for a renamed or recreated label
@@ -175,12 +173,6 @@ class FakeEnv(factory.Env):
     def item_records(self, git_dir):
         return factory.parse_items(self.item_lines)
 
-    def record_rejected(self, git_dir, number, commit):
-        self.rejected_log.append((str(number), commit))
-
-    def rejected(self, git_dir):
-        return {n for n, _ in self.rejected_log}
-
     def remove_exchange(self, place, runner):
         self.exchange_removals.append((place, list(runner)))
         self.remove_tree(place)
@@ -195,9 +187,9 @@ class FakeEnv(factory.Env):
         self.calls.append(("probe",) + tuple(runner or ()))
         return self.probe_uid
 
-    def exchange(self, main, root, names, probe=False, pinned=False):
+    def exchange(self, main, root, names, probe=False):
         with mock.patch.dict(os.environ, {"FACTORY_EXCHANGE_DIR": self.tmp.name}):
-            place = super().exchange(main, root, names, probe, pinned)
+            place = super().exchange(main, root, names, probe)
         self.places.append((place, list(names)))
         return place
 
@@ -206,12 +198,6 @@ class FakeEnv(factory.Env):
 
     def heads(self, git_dir):
         return dict(self.head_log)
-
-    def deploy_state(self, git_dir):
-        return self.deploy_log
-
-    def record_deploy_state(self, git_dir, state):
-        self.deploy_log = state
 
     def now(self):
         return self.clock
@@ -233,18 +219,6 @@ class FakeEnv(factory.Env):
 
     def drop_merge_intent(self, git_dir, number, pr, sha):
         self.intents.discard((str(number), pr, sha))
-
-    def record_accepted(self, git_dir, commit):
-        self.accepted_log.add(commit)
-
-    def accepted(self, git_dir):
-        return set(self.accepted_log)
-
-    def deployed(self, git_dir):
-        return self.deployed_sha
-
-    def record_deployed(self, git_dir, sha):
-        self.deployed_sha = sha
 
     def today(self):
         return "2026-11-26"
@@ -292,8 +266,6 @@ class FakeEnv(factory.Env):
             return self.numstat if "--numstat" in args else self.raw
         if args[:2] == ("rev-list", "--parents"):
             return " ".join([args[-1]] + [c * 40 for c in "cd"[:self.parents]]) + "\n"
-        if args[:2] == ("rev-list", "--first-parent"):
-            return "".join(c + "\n" for c in self.batch)
         if args[0] == "rev-list":
             raise AssertionError(args)
         if args[:2] == ("worktree", "list"):
@@ -638,7 +610,7 @@ class FactoryTest(unittest.TestCase):
         env = FakeEnv([pr_open()], mode="shadow", prs={"31": pr()})
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
         self.assertEqual((env.prompts, env.merges), ([], []))
-        self.assertIn("factory:shadow-level:merge+staging", env.labels(7))
+        self.assertIn("factory:shadow-level:merge", env.labels(7))
         self.assertIn("issue 7: waits for a person: the repository's `## Factory` policy gives this change the effective level `pr`", self.out)
 
     def test_live_small_fix_is_merged_by_the_engine_at_the_classified_head(self):
@@ -679,7 +651,7 @@ class FactoryTest(unittest.TestCase):
         untested = POLICY.format(mode="live", per_day=5).replace(", tested", "")
         env = FakeEnv([pr_open(head="factory:h:" + "f" * 40)], prs={"31": pr()}, policy=untested)
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
-        self.assertIn("factory:shadow-level:merge+staging", env.labels(7))
+        self.assertIn("factory:shadow-level:merge", env.labels(7))
         self.assertEqual(env.merges, [])
         self.assertIn("issue 7: waits for a person: its head is not the commit `resolve-issue` reported", self.out)
 
@@ -877,10 +849,10 @@ class FactoryTest(unittest.TestCase):
     def test_recovery_never_overwrites_a_merge_record(self):
         env = FakeEnv([pr_open(7, HEAD, "factory:merging")], prs={"31": pr(merged=True, state="merged", merge_commit="e" * 40)})
         env.intents.add(("7", "31", SHA))
-        env.merge_log = [("e" * 40, 7, "merge+staging")]
+        env.merge_log = [("e" * 40, 7, "merge")]
         self.tick(env)
         self.assertEqual(env.item(7)["state"], "accepting")
-        self.assertEqual(env.merge_log, [("e" * 40, 7, "merge+staging")])
+        self.assertEqual(env.merge_log, [("e" * 40, 7, "merge")])
 
     def test_an_intent_at_another_head_does_not_claim_a_persons_merge(self):
         env = FakeEnv([pr_open(7, "factory:h:" + "9" * 40)],
@@ -923,14 +895,15 @@ class FactoryTest(unittest.TestCase):
                       replies=[block("qa", "accept", "ACCEPT", "sha:" + SHA + " issue:7") + "QA-VERDICT: accept ACCEPT " + SHA + "\n"])
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
         self.assertEqual(env.prompts[0][0], "/coding:qa accept issue 7")
-        self.assertEqual(env.accepted_log, {"-"})
+        self.assertIn("factory:state:done", env.labels(7))
+        self.assertIn("- issue 7: accepted; the factory does not deploy, and its merged change is ready for a "
+                      "person's `qa gate deploy`", self.out)
         env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31", "factory:merge-refused")],
                       prs={"31": pr(merged=True, state="merged")},
                       replies=[block("qa", "accept", "ACCEPT", "sha:" + SHA + " issue:7") + "QA-VERDICT: accept ACCEPT " + SHA + "\n"])
         env.issues[7]["labels"].remove("factory:merge-refused")
-        env.merge_log = [("b" * 40, 7, "merge+staging"), ("c" * 40, 8, "merge+staging"), ("e" * 40, 7, "merge+staging")]
+        env.merge_log = [("b" * 40, 7, "merge"), ("c" * 40, 8, "merge"), ("e" * 40, 7, "merge")]
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
-        self.assertEqual(env.accepted_log, {"e" * 40})
         labels = env.labels(7)
         self.assertIn("factory:state:done", labels)
         self.assertNotIn("factory:issue", labels)
@@ -986,7 +959,6 @@ class FactoryTest(unittest.TestCase):
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
         self.assertEqual(env.prompts[0][0], f"/coding:qa main {PARENT} --at {MERGE}")
         self.assertIn("factory:state:done", env.labels(7))
-        self.assertEqual(env.accepted_log, {MERGE})
         self.assertIn(("git", "diff", "-z", "--raw", "--no-renames", "--no-textconv", "--no-ext-diff", PARENT, MERGE), env.calls)
         self.assertIn(("git", "diff", "-z", "--raw", "--no-renames", "--no-textconv", "--no-ext-diff", f"{PARENT}...{SHA}"), env.calls)
         self.assertIn(("git", "rev-parse", "--verify", "-q", "refs/factory/pr-31^{commit}"), env.calls)
@@ -1110,12 +1082,11 @@ class FactoryTest(unittest.TestCase):
         env = self.docs_env("GREEN", reported="9" * 40)
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertNotIn("factory:state:done", env.labels(7))
-        self.assertEqual(env.accepted_log, set())
+        self.assertNotIn("ready for a person's `qa gate deploy`", self.out)
         env = self.docs_env("RED", labels=("factory:merged-by-factory",), commits=["c"])
         env.merge_log = [(MERGE, 7, "merge")]
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         self.assertIn("factory:accept-failed", env.labels(7))
-        self.assertEqual(env.rejected_log, [("7", MERGE)])
         self.assertEqual(env.created_prs, [])
         self.assertFalse(any(c[:2] == ("git", "revert") for c in env.calls))
         self.assertIn("qa main found the default branch red after a docs-only change; a person decides", self.out)
@@ -1124,7 +1095,7 @@ class FactoryTest(unittest.TestCase):
         env = FakeEnv([issue(7, "factory:issue", "factory:state:accepting", "factory:pr:31", "factory:merged-by-factory")],
                       prs={"31": pr(merged=True, state="merged", merge_commit="b" * 40, commits=["c"])},
                       replies=[block("qa", "accept", "REJECT", "sha:" + SHA) + "QA-VERDICT: accept REJECT " + SHA + "\n"])
-        env.merge_log = [("b" * 40, 7, "merge+staging")]
+        env.merge_log = [("b" * 40, 7, "merge")]
         self.assertEqual(self.last_block(self.tick(env))["verdict"], "ESCALATED")
         labels = env.labels(7)
         self.assertIn("factory:accept-failed", labels)
@@ -1601,22 +1572,21 @@ class FactoryTest(unittest.TestCase):
         env.merge_log = [(MERGE, 7, "merge")]
         self.assertEqual(self.outcome(env), ("STEPPED", "none"))
         self.assertEqual(env.prompts[0][0], f"/coding:qa main {PARENT} --at {MERGE}")
-        self.assertEqual(env.accepted_log, {MERGE})
+        self.assertIn("factory:state:done", env.labels(7))
         env = self.docs_env()
         env.merge_log = [("b" * 40, 7, "merge")]
         self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
-        self.assertEqual(env.accepted_log, set())
+        self.assertNotIn("factory:state:done", env.labels(7))
         self.assertIn("another merge than the one the workspace recorded", self.out)
         env = self.docs_env("RED", labels=("factory:merged-by-factory",), commits=["c"])
         env.merge_log = [(MERGE, 7, "merge")]
-        self.outcome(env)
-        self.assertEqual(env.rejected_log, [("7", MERGE)])
+        self.assertEqual(self.outcome(env), ("ESCALATED", "needs-decision"))
         env.issues[7]["labels"] = [l for l in env.issues[7]["labels"] if l not in ("factory:needs-human", "factory:pr:31")]
         env.issues[7]["labels"].append("factory:pr:30")
         env.events[7] = [escalated(env.clock), unlabelled("factory-step", env.clock + 60)]
         env.replies = [block("qa", "main", "GREEN", "sha:" + MERGE, vetting="n/a") + f"QA-VERDICT: main GREEN {MERGE}\n"]
         self.assertEqual(self.outcome(env), ("IDLE", "none"))
-        self.assertEqual((len(env.prompts), env.accepted_log), (1, set()))
+        self.assertEqual(len(env.prompts), 1)
         self.assertIn("factory:needs-human", env.labels(7))
 
     # -- budget, labels and lists ------------------------------------------
@@ -1709,7 +1679,7 @@ class RuntimeTest(unittest.TestCase):
 
     def setUp(self):
         patcher = mock.patch.dict(os.environ, {"FACTORY_MERGE_TOKEN": "merge-secret", "FACTORY_STEP_ISOLATED": "1",
-                                               "FACTORY_DEPLOY_RUNNER": "deploy-runner", "FACTORY_STEP_LOGIN": "factory-step"})
+                                               "FACTORY_STEP_LOGIN": "factory-step"})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1774,7 +1744,6 @@ class RuntimeTest(unittest.TestCase):
             except KeyError:
                 continue
             self.assertNotIn("deploy", prompt)
-        self.assertEqual(factory.DEPLOY_PROMPT, "/coding:qa gate deploy")
 
     def test_tick_exit_status(self):
         code, out = self.run_main(FakeEnv([issue(7, "factory:issue")], workspace=""), "tick")
@@ -1882,168 +1851,6 @@ class RuntimeTest(unittest.TestCase):
         stopped = block("qa", "main", "STOPPED", "-", escalate="stop-condition", vetting="n/a") + "QA-VERDICT: main STOPPED -\n"
         code, out = self.run_main(FakeEnv([], replies=[stopped]), "routine", "qa-main")
         self.assertEqual((code, out.strip()), (1, "routine qa-main: STOPPED (cost 0.5 USD)"))
-
-    def deploy_env(self, levels=("merge+staging",) * 3, deployed="f" * 40, reply_sha=SHA):
-        env = FakeEnv([issue(1, "factory:state:done", state="closed")],
-                      replies=[block("qa", "gate", "DEPLOYED", "sha:" + reply_sha, vetting="n/a")
-                               + "QA-VERDICT: gate DEPLOYED " + reply_sha + "\n"])
-        env.deployed_sha = deployed
-        env.merge_log = [(c * 40, 1, level) for c, level in zip("bcd", levels)]
-        env.accepted_log = {c * 40 for c in "bcd"}
-        return env
-
-    def test_deploy_only_a_batch_the_factory_merged_at_merge_staging(self):
-        env = self.deploy_env()
-        remotes = []
-        env.on_drive = lambda cwd: remotes.append((cwd, Path(cwd, "in", "remote").read_text().strip()))
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, out.strip()), (0, f"deploy: staging runs {SHA[:12]}"))
-        self.assertEqual(env.prompts[0][0], "/coding:qa gate deploy")
-        self.assertEqual(env.deployed_sha, SHA)
-        self.assertIn(("git", "rev-list", "--first-parent", f"{'f' * 40}..origin/main"), env.calls)
-        self.assertEqual(remotes, [(remotes[0][0], os.path.join(remotes[0][0], "in", "origin.bundle"))])
-        self.assertFalse(any("refs/tags" in " ".join(c) for c in env.calls if c[:2] == ("git", "fetch")))
-        self.assertEqual([c[-2:] for c in env.calls if "tag" in c[:8]], [(factory.DEPLOYED_TAG, "f" * 40)])
-        self.assertIn(("probe", "deploy-runner"), env.calls)
-        self.assertIsNone(env.deploy_log)
-        self.assertEqual(env.exchange_removals, [(remotes[0][0], ["deploy-runner"])])
-        env = self.deploy_env(levels=("merge+staging", "merge", "merge+staging"))
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, out.strip()), (0, f"deploy: held at {SHA[:12]} for 0 h: 1 of 3 commits were not merged by the factory at merge+staging"))
-        self.assertEqual(env.prompts, [])
-        env = self.deploy_env(deployed=None)
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual(code, 1)
-        self.assertIn("needs-decision", out)
-        self.assertEqual(env.prompts, [])
-        env = self.deploy_env(reply_sha="9" * 40)
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual(code, 1)
-        self.assertIn("main moved during the deploy", out)
-        self.assertEqual(env.deployed_sha, "9" * 40)
-        with mock.patch.dict(os.environ, {"FACTORY_DEPLOY_RUNNER": ""}):
-            code, out = self.run_main(self.deploy_env(), "deploy")
-        self.assertEqual(code, 1)
-        self.assertIn("not-run", out)
-        env = self.deploy_env()
-        env.policy_text = POLICY.format(mode="shadow", per_day=5)
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, out.strip()), (0, "deploy: the factory is not live in this repository"))
-        env = self.deploy_env()
-        env.probe_uid = 1000
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.prompts), (1, []), out)
-
-    def test_deploy_waits_for_acceptance_without_holding(self):
-        env = self.deploy_env()
-        env.set_item(1, "issue", "accepting")
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.prompts, env.deploy_log), (0, [], ("waiting", SHA, env.clock)), out)
-        self.assertIn("issue 1 is still being accepted", out)
-        env.clock += 3600
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.prompts, env.deploy_log), (0, [], ("waiting", SHA, env.clock - 3600)), out)
-        env.clock += factory.HOLD_ALERT
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.prompts), (1, []), out)
-        self.assertIn("issue 1 is still being accepted", out)
-        env.set_item(1, "issue", "done")
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, out.strip()), (0, f"deploy: staging runs {SHA[:12]}"))
-        env = self.deploy_env()
-        env.accepted_log = {"b" * 40, "c" * 40}
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.prompts, env.deploy_log and env.deploy_log[0]), (0, [], "waiting"), out)
-        self.assertIn("issue 1 is still being accepted", out)
-        env = self.deploy_env()
-        env.rejected_log.append(("1", "c" * 40))
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.prompts, env.deploy_log and env.deploy_log[0]), (0, [], "held"), out)
-        self.assertIn("issue 1 failed its acceptance check", out)
-        env = self.deploy_env()
-        env.issues[1]["labels"] += ["factory:accept-failed", "factory:state:accepting"]
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, out.strip()), (0, f"deploy: staging runs {SHA[:12]}"))
-
-    def test_deploy_alert_clock_runs_from_the_first_wait_at_a_head(self):
-        env = self.deploy_env()
-        env.set_item(1, "issue", "accepting")
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.deploy_log), (0, ("waiting", SHA, env.clock)), out)
-        start = env.clock
-        env.clock += 3600
-        env.rejected_log.append(("1", "-"))
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.deploy_log), (0, ("held", SHA, start)), out)
-        env.rejected_log.clear()
-        env.clock += 3600
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.deploy_log), (0, ("held", SHA, start)), out)
-        self.assertIn("issue 1 is still being accepted", out)
-        env.clock = start + factory.HOLD_ALERT
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual(code, 1, out)
-        env = self.deploy_env()
-        env.replies = [block("qa", "gate", "HOLD", "sha:" + SHA, vetting="n/a") + "QA-VERDICT: gate HOLD " + SHA + "\n"]
-        env.on_drive = lambda cwd: setattr(env, "clock", env.clock + 7200)
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.deploy_log), (0, ("held", SHA, env.clock)), out)
-
-    def test_deploy_backs_off_and_stops_after_a_failed_run(self):
-        env = self.deploy_env()
-        env.replies = [block("qa", "gate", "HOLD", "sha:" + SHA, vetting="n/a") + "QA-VERDICT: gate HOLD " + SHA + "\n"]
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.deploy_log), (0, ("held", SHA, env.clock)), out)
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, len(env.prompts)), (0, 1), out)
-        env.clock += factory.HOLD_ALERT
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, len(env.prompts)), (1, 1), out)
-        self.assertIn("held at", out)
-        env = self.deploy_env()
-        env.replies = []
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual(code, 1)
-        self.assertIn("half deployed", out)
-        self.assertEqual(env.deploy_log and env.deploy_log[0], "failed")
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, len(env.prompts)), (1, 1))
-        self.assertIn("needs-decision", out)
-
-    def test_deploy_keeps_the_failed_state_when_the_runner_refuses(self):
-        env = self.deploy_env()
-        env.on_drive = lambda cwd: (_ for _ in ()).throw(factory.RunnerBusy("not-run", "busy"))
-        code, out = self.run_main(env, "deploy")
-        self.assertEqual((code, env.deploy_log and env.deploy_log[0]), (1, "failed"), out)
-
-    def test_deploy_record_from_a_persons_report(self):
-        env = FakeEnv([])
-        report = Path(env.tmp.name, "gate.md")
-        report.write_text(block("qa", "gate", "DEPLOYED", "sha:" + SHA, vetting="n/a") + "QA-VERDICT: gate DEPLOYED " + SHA + "\n")
-        code, out = self.run_main(env, "deploy-record", str(report))
-        self.assertEqual((code, env.deployed_sha), (0, SHA))
-        report.write_text(block("qa", "gate", "GO", "sha:" + SHA, vetting="n/a") + "QA-VERDICT: gate GO " + SHA + "\n")
-        env = FakeEnv([])
-        Path(env.tmp.name, "gate.md").write_text(report.read_text())
-        code, out = self.run_main(env, "deploy-record", str(Path(env.tmp.name, "gate.md")))
-        self.assertEqual((code, env.deployed_sha), (1, None))
-        env = FakeEnv([])
-        env.not_on_main.add(SHA)
-        env.deploy_log = ("failed", SHA, 0.0)
-        Path(env.tmp.name, "gate.md").write_text(block("qa", "gate", "DEPLOYED", "sha:" + SHA, vetting="n/a")
-                                                 + "QA-VERDICT: gate DEPLOYED " + SHA + "\n")
-        code, out = self.run_main(env, "deploy-record", str(Path(env.tmp.name, "gate.md")))
-        self.assertEqual((code, env.deployed_sha), (1, None), out)
-        env.not_on_main.clear()
-        code, out = self.run_main(env, "deploy-record", str(Path(env.tmp.name, "gate.md")))
-        self.assertEqual((code, env.deployed_sha, env.deploy_log), (0, SHA, None), out)
-        for artifacts, line_sha in (("sha:abc1234", "abc1234"), ("-", "-")):
-            env = FakeEnv([])
-            Path(env.tmp.name, "gate.md").write_text(block("qa", "gate", "DEPLOYED", artifacts, vetting="n/a")
-                                                     + "QA-VERDICT: gate DEPLOYED " + line_sha + "\n")
-            code, out = self.run_main(env, "deploy-record", str(Path(env.tmp.name, "gate.md")))
-            self.assertEqual((code, out.strip(), env.deployed_sha), (1, "deploy: the report names no full SHA; nothing recorded", None))
-
     def test_release_clears_an_escalation(self):
         env = FakeEnv([issue(7, "factory:issue", "factory:state:resolving", "factory:needs-human")])
         code, out = self.run_main(env, "release", "7")
@@ -2101,7 +1908,7 @@ class HostTest(unittest.TestCase):
     def test_item_record_keeps_each_items_last_valid_line(self):
         with tempfile.TemporaryDirectory() as git_dir:
             env = factory.Env()
-            self.assertEqual((env.item_records(git_dir), env.rejected(git_dir)), ({}, set()))
+            self.assertEqual(env.item_records(git_dir), {})
             first = {"kind": "plan", "state": "reviewing", "runs": 1, "day": "2026-11-26", "plan": "036",
                      "flags": {"waiting", "claimed"}, "escalated": None}
             env.record_item(git_dir, factory.item_line(9, first))
@@ -2119,9 +1926,6 @@ class HostTest(unittest.TestCase):
                 self.fail(f"a malformed line broke the parser: {exc!r}")
             self.assertEqual(records, {9: {"kind": "plan", "state": "executing", "runs": 0, "day": "2026-11-26",
                                                              "plan": "036", "flags": set(), "escalated": 1234}})
-            env.record_rejected(git_dir, 7, "e" * 40)
-            env.record_rejected(git_dir, 8, "-")
-            self.assertEqual(env.rejected(git_dir), {"7", "8"})
             self.assertEqual(env.label_pins(git_dir), {})
             env.record_label(git_dir, factory.label_line("factory:issue", "LA_kwDO1", 1234.5))
             env.record_label(git_dir, factory.label_line("factory:plan:036", "-", 1300))
@@ -2389,41 +2193,6 @@ class HostTest(unittest.TestCase):
             with mock.patch.object(factory.Env, "git_version", return_value=(2, 46)):
                 self.assertIsNone(factory.Env().driver_problem())
 
-    def test_deploy_origin_is_the_checked_head_and_the_last_deploy(self):
-        if shutil.which("git") is None:
-            self.skipTest("git is not installed")
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, dict(GIT_ENV, FACTORY_EXCHANGE_DIR=tmp)):
-            origin, repo = Path(tmp, "origin.git"), Path(tmp, "repo")
-            subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-            subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
-            for name in ("a", "b"):
-                Path(repo, name).write_text(name + "\n")
-                subprocess.run(["git", "-C", str(repo), "add", name], check=True)
-                subprocess.run(["git", "-C", str(repo), "commit", "-qm", name], check=True)
-                subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", "HEAD:refs/heads/main"], check=True)
-                if name == "a":
-                    subprocess.run(["git", "-C", str(repo), "tag", "-a", "-m", "v1", "v1"], check=True)
-                    subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", "v1"], check=True)
-                    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], check=True)
-            old = os.getcwd()
-            os.chdir(repo)
-            self.addCleanup(os.chdir, old)
-            last = subprocess.run(["git", "-C", str(repo), "rev-parse", "v1^{commit}"], capture_output=True, text=True).stdout.strip()
-            place = factory.Env().exchange("main", str(repo), [], pinned=last)
-            remote = Path(place, "in", "remote").read_text().strip()
-            self.assertEqual(remote, str(Path(place, "in", "origin.bundle")))
-            refs = subprocess.run(["git", "ls-remote", remote], capture_output=True, text=True, check=True).stdout
-            checked = subprocess.run(["git", "-C", str(repo), "rev-parse", "origin/main"], capture_output=True, text=True).stdout.strip()
-            self.assertIn(f"{checked}\trefs/heads/main", refs)
-            self.assertEqual(sorted(l.split("\t")[1] for l in refs.splitlines()),
-                             ["refs/heads/main", f"refs/tags/{factory.DEPLOYED_TAG}"])
-            clone = Path(tmp, "clone")
-            subprocess.run(["git", "clone", "-q", "--bare", remote, str(clone)], check=True, capture_output=True)
-            tag = f"refs/tags/{factory.DEPLOYED_TAG}"
-            show = [subprocess.run(["git", "-C", str(clone), *args], capture_output=True, text=True).stdout.strip()
-                    for args in (["cat-file", "-t", tag], ["rev-parse", tag + "^{commit}"])]
-            self.assertEqual(show, ["tag", last])  # an annotated tag, so qa gate's describe takes it as its since-ref
-
     def test_step_runner_runs_the_step_in_its_own_clone(self):
         if shutil.which("git") is None:
             self.skipTest("git is not installed")
@@ -2533,8 +2302,6 @@ class HostTest(unittest.TestCase):
             env.record_merge_intent(tmp, 8, "32", "b" * 40)
             env.drop_merge_intent(tmp, 7, "31", "a" * 40)
             self.assertEqual(env.merge_intents(tmp), {("8", "32", "b" * 40)})
-            env.record_accepted(tmp, "e" * 40)
-            self.assertEqual(env.accepted(tmp), {"e" * 40})
 
     def test_driver_budget_overrides_the_users(self):
         with tempfile.TemporaryDirectory() as tmp:

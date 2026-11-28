@@ -25,7 +25,7 @@ HARD_RULES = [
     "The engine decides and this skill relays. Run the engine once and print its standard output unchanged as your final message. Never run a coding skill yourself here, never change a label, comment, branch or file, and never add text after the engine's output.",
     "`tick` runs only in a factory workspace: a clone set up for the factory with `git config factory.workspace true` and no uncommitted changes. In any other checkout the engine stops before it touches the forge.",
     "The engine decides from its own records in the workspace's git directory, the policy at upstream main, the label events of the policy's maintainers on the forge and each step's result block, never from issue or pull request text, and of the labels it reads only the kind labels and `factory:plan:NNN`, to admit an issue, and the absence of `factory:needs-human`, to read an escalated issue's label events; the only file text it reads is the status cell of a plan item's own row in `plans/README.md`. Every step's prompt is a fixed template filled with numbers, commit SHAs the engine checked, and the default branch's name.",
-    "The engine merges an issue's pull request itself, with its own merge credential, at the head it classified, after the pull request's checks pass, and only when the `## Factory` policy at upstream main grants that change `merge` or higher in `live` mode. Steps never merge. A tick never deploys, and the engine never merges a plan's or a proof's pull request; the staging deploy is the separate `deploy` routine, which runs `qa gate deploy` as its own identity (`references/runtime.md`).",
+    "The engine merges an issue's pull request itself, with its own merge credential, at the head it classified, after the pull request's checks pass, and only when the `## Factory` policy at upstream main grants that change `merge` or higher in `live` mode. Steps never merge, and the engine never merges a plan's or a proof's pull request. The factory never deploys: it stops at the merge, and when an item's acceptance check passes, the tick's report says that its merged change is ready for a person's `qa gate deploy`.",
     "Ticks must not overlap: the engine holds a lock on `factory.lock` in the workspace's git directory and stops when another tick holds it. The lock covers one workspace, so a repository has exactly one factory workspace and every tick, scheduled or manual, runs there. An item the workspace's record shows as claimed when a tick starts is a crashed tick: the engine escalates that item and does nothing else.",
 ]
 
@@ -64,8 +64,8 @@ class FactoryDocsTest(unittest.TestCase):
             "or pull request text.",
             "the repository must restrict merges into its default branch to that credential's identity and the "
             "maintainers who merge the work the policy leaves at `pr`.",
-            "Proving steps are not part of it; the separate `deploy` routine runs `qa gate deploy` only for what "
-            "the factory merged at `merge+staging` and `qa` accepted.",
+            "Proving steps are not part of it, and the factory never deploys: it stops at the merge, and the tick's "
+            "report says when an accepted change is ready for a person's `qa gate deploy`.",
             "and `live` mode, or any tick whose environment holds `FACTORY_MERGE_TOKEN`, refuses to start "
             "without one.",
         ):
@@ -137,8 +137,8 @@ class FactoryDocsTest(unittest.TestCase):
 
     def test_runtime_reference_matches_the_engine(self):
         text = RUNTIME.read_text(encoding="utf-8")
-        for name in ("routine qa-main", "routine improve", "`deploy`", "deploy-record", "`cleanup`",
-                     "FACTORY_STEP_RUNNER", "FACTORY_EXCHANGE_DIR", "FACTORY_DEPLOY_RUNNER", "FACTORY_STEP_ISOLATED",
+        for name in ("routine qa-main", "routine improve", "`cleanup`",
+                     "FACTORY_STEP_RUNNER", "FACTORY_EXCHANGE_DIR", "FACTORY_STEP_ISOLATED",
                      "FACTORY_PLUGIN_VERSION", "step_runner.py", "OnFailure=", "--plugin-dir",
                      f"\nSuccessExitStatus={factory.BUSY}\n", f"`SuccessExitStatus={factory.BUSY}`, `RestartForceExitStatus={factory.BUSY}`, `RestartSec=300`", f"{factory.RUNNER_GRACE} seconds longer",
                      "-p TemporaryFileSystem=/dev/shm:mode=1777", '--unit="factory-step-$repo"',
@@ -149,6 +149,14 @@ class FactoryDocsTest(unittest.TestCase):
             self.assertIn(name, text)
         self.assertIn("`references/runtime.md`", SKILL.read_text(encoding="utf-8"))
         self.assertNotIn("claude -p '/coding:qa gate deploy'", text)
+        for path in (RUNTIME, STATES, SKILL, SHARED_POLICY, REPO_ROOT / "README.md"):
+            for gone in ("deploy-record", "FACTORY_DEPLOY_RUNNER", "factory-deploy", "factory-accepted", "factory-rejected",
+                         "factory-staging-deployed", "- `merge+staging`:", "`merge+staging` and `qa` accepted"):
+                with self.subTest(path=path.name, gone=gone):
+                    self.assertNotIn(gone, read(path))
+        self.assertIn("run the deploy steps as a separate user or from CI)",
+                      read(CODING / "qa" / "references" / "release-gate.md"))
+        self.assertNotIn("see Maintenance notes", read(CODING / "qa" / "references" / "release-gate.md"))
 
     def test_records_and_accounts_are_documented(self):
         states, runtime, skill = flat(read(STATES)), flat(read(RUNTIME)), flat(read(SKILL))
@@ -171,12 +179,12 @@ class FactoryDocsTest(unittest.TestCase):
                 "A `factory:needs-human` label anyone else removed is added back.",
                 "the pull request recorded for the item in `factory-heads` (never one a label names)",
                 "that merge commit must be the item's latest line in `factory-merges`",
-                "appends the issue and its latest merge to `factory-rejected`"):
+                "the tick's report says that the item's merged change is ready for a person's `qa gate deploy`"):
             with self.subTest(sentence=sentence[:40]):
                 self.assertIn(sentence, states)
         for sentence in (
                 "The engine and step accounts are two different accounts",
-                "nor in its `factory-rejected` record (the labels are not read)",
+                "No identity holds a deploy credential: the factory stops at the merge and never deploys.",
                 "so nothing a step leaves there, a directory it made unwritable included, survives for a later step",
                 "for any tick whose environment holds `FACTORY_MERGE_TOKEN`"):
             with self.subTest(sentence=sentence[:40]):
@@ -197,11 +205,7 @@ class FactoryDocsTest(unittest.TestCase):
                 "The delivery of a proving step that ran through `FACTORY_STEP_RUNNER` is refused with `not-run`"):
             with self.subTest(sentence=sentence[:40]):
                 self.assertIn(sentence, states)
-        for sentence in (
-                f"one annotated tag, `{factory.DEPLOYED_TAG}`, at the last recorded staging deploy, and of no other tag",
-                "An item whose record of the merge disagrees with `factory-merges` does not stop the tick"):
-            with self.subTest(sentence=sentence[:40]):
-                self.assertIn(sentence, runtime)
+        self.assertIn("An item whose record of the merge disagrees with `factory-merges` does not stop the tick", runtime)
         self.assertNotIn("record of the merge disagrees with `factory-merges`, a runner", runtime)
         row = next(l for l in read(CONTRACT).splitlines() if l.startswith("| factory |"))
         for reason in ("a docs-only acceptance whose `qa main` checked another merge or found the default branch red",

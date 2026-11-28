@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-LEVELS = ["pr", "merge", "merge+staging"]
+LEVELS = ["pr", "merge"]
 ITEMS = ["issue", "plan", "prove"]
 ALWAYS_PROTECTED = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS*.md", "CODEOWNERS", ".gitmodules",
                     ".gitattributes", ".lfsconfig", ".mcp.json", "opencode.json", "opencode.jsonc",
@@ -164,8 +164,11 @@ def parse(text: str) -> dict:
             if " -> " not in value:
                 raise PolicyError(f"{where}: a class line ends with -> <level>")
             conds, level = value.rsplit(" -> ", 1)
+            if level == "merge+staging":
+                raise PolicyError(f"{where}: the level merge+staging was removed, because the factory no longer "
+                                  "deploys; write merge, and a person runs qa gate deploy")
             if level not in LEVELS:
-                raise PolicyError(f"{where}: level is pr, merge or merge+staging")
+                raise PolicyError(f"{where}: level is pr or merge")
             policy["classes"].append({"name": name, "when": parse_conditions(conds, where), "level": level})
             class_lines[name] = where
         elif key == "default":

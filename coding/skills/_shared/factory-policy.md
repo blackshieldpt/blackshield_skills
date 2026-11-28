@@ -14,7 +14,7 @@ The factory reads the section only at `<upstream>/<main>` as fetched when its ru
 - mode: shadow
 - protected-paths: token/** store/** auth*.go localauth/** *crypt* go.mod
 - docs-paths: docs/*.md README.md CHANGELOG.md
-- class fix-small: item issue, max-lines 150, tested, unprotected -> merge+staging
+- class fix-small: item issue, max-lines 150, tested, unprotected -> merge
 - class fix: item issue -> pr
 - class plan: item plan -> pr
 - default: pr
@@ -31,7 +31,7 @@ Each line is `- <key>: <value>`, and only a line feed or a carriage return ends 
 - `mode`: `shadow` (the default) or `live`. In `shadow` the factory treats every change as `pr` and records the level a `live` policy would have granted.
 - `protected-paths`: space-separated patterns. `**` matches across directories, `*` and `?` do not, and a pattern without a `/` matches the file name in any directory. A pattern also matches everything under a directory of that name, and matching ignores case. A pattern ending in `/` is an error; write `dir/**`. Protected paths take effect through the `unprotected` condition, so when `protected-paths` is set, a class whose level is above `pr` without `unprotected` is an error: it would let a change to a protected path be merged unattended. The always-protected paths above apply to every class.
 - `docs-paths`: space-separated patterns, matched as `protected-paths` are, except that a docs pattern does not match files under a directory of that name: `docs/*.md` names Markdown files, and `docs/a.md/run.sh` is not a docs path. List documentation files only; a pattern such as `**` or `*.go` would make code changes count as documentation. On its own it changes no level (the `docs` condition below uses it). When every path an issue item's merged change touches is a docs path, and the change landed as a squash, a rebase or a true merge of the pull request's head (not a fast-forward to it), the factory accepts the change with `qa main` at its merge commit instead of `qa accept` (`coding:factory`, `references/states.md`), because a change to documentation alone has no behaviour an app could show. A path that also matches `protected-paths` or the always-protected paths is not a docs path, whatever this list says.
-- `class <name>: <conditions> -> <level>`: conditions are comma-separated, from `item issue`, `item plan`, `item prove`, `max-lines <n>`, `tested`, `unprotected`, `docs`; `item` is required. The level is `pr`, `merge` or `merge+staging`. Classes are tried in file order and the first whose conditions all hold wins.
+- `class <name>: <conditions> -> <level>`: conditions are comma-separated, from `item issue`, `item plan`, `item prove`, `max-lines <n>`, `tested`, `unprotected`, `docs`; `item` is required. The level is `pr` or `merge`. The level `merge+staging`, which earlier versions accepted, is an error that says so: the factory no longer deploys. Classes are tried in file order and the first whose conditions all hold wins.
 - `default: pr`: optional. A change that matches no class is always `pr`.
 - `caps: step-runs <1-5>`: how many times one step may run on an item without the item moving on before the factory asks a person. Default 2.
 - `maintainers`: one or more distinct `@logins` (letters, digits, `-`, `_` and `.`). Required when `enabled: yes`. Escalations are assigned to them and mention them. Only their label events count: the factory admits an issue only when a maintainer added its kind label, and an escalation clears only when a maintainer removes `factory:needs-human`. The factory's engine and step accounts must not be listed (a tick stops when they are).
@@ -49,6 +49,7 @@ Each line is `- <key>: <value>`, and only a line feed or a carriage return ends 
 
 - `pr`: the factory opens or keeps the pull request; a person merges it.
 - `merge`: the factory merges it itself, at the head it classified, once its checks pass.
-- `merge+staging`: as `merge`, and the change may reach staging through the separate deploy routine once `qa gate` marks the release ready.
+
+The factory never deploys. When an item's acceptance check passes, the tick's report says that its merged change is ready for a person's `qa gate deploy`.
 
 Only issue items can be merged unattended in this version: plan items and prove deliveries are always `pr`.

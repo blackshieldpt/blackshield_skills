@@ -4,9 +4,8 @@
 Run with `python3 -I`. Standard library only. Skill subcommands: `tick`,
 `triage <issue-number>`, `status`; each prints a short report ending with the
 result block defined in ../../_shared/result-contract.md. Runtime subcommands,
-run by the host's timers (references/runtime.md): `routine <name>`, `deploy`,
-`deploy-record <report>`, `cleanup`, and the operator's `release <issue-number>`; each
-prints a short report without a block.
+run by the host's timers (references/runtime.md): `routine <name>`, `cleanup`, and the
+operator's `release <issue-number>`; each prints a short report without a block.
 Exit 75 when another run holds the workspace lock, 1 when a run stopped (a
 skill subcommand whose verdict is `STOPPED` or that printed no result block, or a
 runtime subcommand that did not finish), 2 on a usage error, 0 otherwise.
@@ -55,7 +54,7 @@ STATES = {
     "plan": ("todo", "proving", "reviewing", "executing", "pr-open", "reconciling", "accepting", "done"),
     "prove": ("queued", "proving", "pr-open", "done"),
 }
-LEVEL_RANK = {"pr": 0, "merge": 1, "merge+staging": 2}
+LEVEL_RANK = {"pr": 0, "merge": 1}
 DELIVERABLE = re.compile(
     r"^(verification/|\.(claude|agents|opencode|codex)/skills/verify-|([A-Za-z0-9._-]+/)*verify_[a-z0-9_]+_fuzz_test\.go$)"
 )
@@ -75,13 +74,10 @@ BUNDLE_MAX = 1 << 30
 GIT_MIN = (2, 46)
 BUSY = 75
 RUNNER_GRACE = 600
-HOLD_ALERT = 24 * 3600
 ROUTINES = {
     "qa-main": ("qa", "main", "/coding:qa main", False),
     "improve": ("improve", "audit", "/coding:improve", True),
 }
-DEPLOY_PROMPT = "/coding:qa gate deploy"
-DEPLOYED_TAG = "factory-staging-deployed"
 STALE_DAYS = 7
 CLEANUP_MAX = 50
 ITEM_LABEL = re.compile(r"^factory:(pr|revert-pr|plan|h|runs|shadow-level):[A-Za-z0-9+._-]+$")
@@ -309,10 +305,8 @@ class Env:
     def uid(self) -> int:
         return os.getuid()
 
-    def exchange(self, main: str, root: str, names: list[str], probe: bool = False, pinned: str | None = None) -> str:
-        """A directory the step runner reads its input from and writes its output to.
-        pinned: the last recorded staging deploy; the step's origin is then a bundle of origin/<main>
-        (as <main>) and DEPLOYED_TAG at that commit, so it sees exactly the head the engine checked."""
+    def exchange(self, main: str, root: str, names: list[str], probe: bool = False) -> str:
+        """A directory the step runner reads its input from and writes its output to."""
         url = "" if probe else self.git("remote", "get-url", "origin").strip()
         if re.match(r"^https?://[^/]*@", url):
             raise Stop("stop-condition", "origin's URL carries credentials; use an https URL without them and a credential helper")
@@ -322,9 +316,6 @@ class Env:
         if not probe:
             self.git("bundle", "create", "-q", os.path.join(place, "in", "main.bundle"), f"refs/remotes/origin/{main}")
             Path(place, "in", "main").write_text(main + "\n", encoding="utf-8")
-            if pinned:
-                url = os.path.join(place, "in", "origin.bundle")
-                self.pin_origin(main, url, pinned)
             Path(place, "in", "remote").write_text(url + "\n", encoding="utf-8")
             Path(place, "in", "plan-dirs").write_text("".join(n + "\n" for n in names), encoding="utf-8")
             for name in names:
@@ -336,21 +327,6 @@ class Env:
                 if not os.path.islink(os.path.join(dirpath, name)):
                     os.chmod(os.path.join(dirpath, name), 0o660)
         return place
-
-    def pin_origin(self, main: str, path: str, since: str) -> None:
-        """Bundle origin/<main> as refs/heads/<main> and one annotated tag, DEPLOYED_TAG, at since, through a
-        bare repository the engine owns: qa gate takes that tag as its since-ref, and no tag a step pushed."""
-        bare = tempfile.mkdtemp(prefix="factory-origin-")
-        try:
-            self.git("init", "-q", "--bare", bare)
-            self.git("-C", bare, "fetch", "-q", "--no-tags", os.path.abspath("."),
-                     f"+refs/remotes/origin/{main}:refs/heads/{main}")
-            self.git("-C", bare, "-c", "user.name=coding-factory", "-c", "user.email=coding-factory@localhost",
-                     "-c", "tag.gpgSign=false", "tag", "-a", "-m", "the last staging deploy the factory recorded",
-                     DEPLOYED_TAG, since)
-            self.git("-C", bare, "bundle", "create", "-q", path, "--all")
-        finally:
-            shutil.rmtree(bare, ignore_errors=True)
 
     def runner_uid(self, runner: list[str] | None = None) -> int | None:
         """The user id a runner runs a step as, from a probe run."""
@@ -432,28 +408,6 @@ class Env:
         tmp.write_text("".join(line + "\n" for line in lines if line != gone), encoding="utf-8")
         os.replace(tmp, path)
 
-    def record_rejected(self, git_dir: str, number: int, commit: str) -> None:
-        with open(os.path.join(git_dir, "factory-rejected"), "a", encoding="utf-8") as fh:
-            fh.write(f"{number} {commit}\n")
-
-    def rejected(self, git_dir: str) -> set:
-        """Issues whose acceptance check failed; the staging deploy reads this, not the labels."""
-        try:
-            lines = Path(git_dir, "factory-rejected").read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            return set()
-        return {line.split(" ", 1)[0] for line in lines if line.strip()}
-
-    def record_accepted(self, git_dir: str, commit: str) -> None:
-        with open(os.path.join(git_dir, "factory-accepted"), "a", encoding="utf-8") as fh:
-            fh.write(f"{commit}\n")
-
-    def accepted(self, git_dir: str) -> set:
-        try:
-            return set(Path(git_dir, "factory-accepted").read_text(encoding="utf-8").split())
-        except FileNotFoundError:
-            return set()
-
     def record_head(self, git_dir: str, number: int, pr: str, sha: str) -> None:
         with open(os.path.join(git_dir, "factory-heads"), "a", encoding="utf-8") as fh:
             fh.write(f"{number} {pr} {sha}\n")
@@ -465,21 +419,6 @@ class Env:
         except FileNotFoundError:
             return {}
         return {int(f[0]): (f[1], f[2]) for f in (line.split(" ") for line in lines) if len(f) == 3 and f[0].isdigit()}
-
-    def deploy_state(self, git_dir: str) -> tuple[str, str, float] | None:
-        """(held|failed, head, since) of the last deploy run that did not deploy."""
-        try:
-            f = Path(git_dir, "factory-deploy-state").read_text(encoding="utf-8").split()
-        except FileNotFoundError:
-            return None
-        return (f[0], f[1], float(f[2])) if len(f) == 3 else ("failed", "-", 0.0)
-
-    def record_deploy_state(self, git_dir: str, state: tuple[str, str, float] | None) -> None:
-        path = Path(git_dir, "factory-deploy-state")
-        if state is None:
-            path.unlink(missing_ok=True)
-        else:
-            path.write_text(f"{state[0]} {state[1]} {state[2]:.0f}\n", encoding="utf-8")
 
     def now(self) -> float:
         return time.time()
@@ -493,16 +432,6 @@ class Env:
     def git_version(self) -> tuple[int, int]:
         found = re.search(r"(\d+)\.(\d+)", self.git("--version", check=False))
         return (int(found.group(1)), int(found.group(2))) if found else (0, 0)
-
-    def deployed(self, git_dir: str) -> str | None:
-        try:
-            sha = Path(git_dir, "factory-deployed").read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            return None
-        return sha if SHA1.match(sha) else None
-
-    def record_deployed(self, git_dir: str, sha: str) -> None:
-        Path(git_dir, "factory-deployed").write_text(sha + "\n", encoding="utf-8")
 
     def remove_tree(self, path: str) -> None:
         if os.path.isdir(path) and not os.path.islink(path):
@@ -1358,6 +1287,9 @@ class Tick:
             if action == "advance":
                 self.after(item, state, block)
                 self.set_state(item, value, also=("factory:claimed", "factory:rebase"))
+                if value == "done":
+                    self.notes.append(f"issue {item.number}: accepted; the factory does not deploy, and its merged "
+                                      "change is ready for a person's `qa gate deploy`")
             elif action == "retry":
                 old = [l for l in item.labels if l.startswith("factory:runs:")]
                 item.runs += 1
@@ -1411,7 +1343,6 @@ class Tick:
                 raise Stop("needs-decision", "qa main reported another commit than the merge it was asked to check")
             if self.docs and merged and self.docs[1] != merged:
                 raise Stop("needs-decision", "qa main checked another merge than the one the workspace recorded for this item")
-            self.env.record_accepted(self.git_dir, merged or "-")
         elif (item.kind, state) == ("plan", "executing"):
             branches = [t[7:] for t in typed if t.startswith("branch:")]
             if len(branches) != 1 or not re.fullmatch(rf"advisor/{item.plan}-[A-Za-z0-9._-]+", branches[0]):
@@ -1467,7 +1398,6 @@ class Tick:
     def on_failure(self, item: Item, state: str, block: dict | None) -> str | None:
         if (item.kind, state) != ("issue", "accepting") or block is None or block["verdict"] not in ("REJECT", "RED"):
             return
-        self.env.record_rejected(self.git_dir, item.number, self.recorded_merge(item) or "-")
         self.relabel(item, ["factory:accept-failed"], [])
         if block["verdict"] == "RED":
             return "No revert pull request was opened: qa main found the default branch red after a docs-only change; a person decides."
@@ -1636,94 +1566,6 @@ def run_routine(env: Env, name: str) -> tuple[str, int]:
     return "\n".join(lines), 1 if block["verdict"] == "STOPPED" else 0
 
 
-def hold(env: Env, git_dir: str, head: str, why: str) -> tuple[str, int]:
-    """Hold the deploy at head until main moves; alert once it has been held for HOLD_ALERT seconds."""
-    state = env.deploy_state(git_dir)
-    if state is None or state[1] != head or state[0] == "failed":
-        state = ("held", head, env.now())
-    else:
-        state = ("held", head, state[2])  # the alert clock runs from the first wait or hold at this head
-    env.record_deploy_state(git_dir, state)
-    hours = (env.now() - state[2]) / 3600
-    return f"deploy: held at {head[:12]} for {hours:.0f} h: {why}", 1 if hours * 3600 >= HOLD_ALERT else 0
-
-
-def run_deploy(env: Env) -> tuple[str, int]:
-    """Deploy to staging only a batch the factory merged entirely at merge+staging."""
-    tick = Tick(env)
-    tick.setup(need_workspace=True)
-    if not tick.policy.get("enabled") or tick.policy["mode"] != "live":
-        return "deploy: the factory is not live in this repository", 0
-    runner = shlex.split(os.environ.get("FACTORY_DEPLOY_RUNNER", ""))
-    if not runner:
-        raise Stop("not-run", "FACTORY_DEPLOY_RUNNER is not set; the deploy runs only as the deploy identity")
-    state = env.deploy_state(tick.git_dir)
-    if state is not None and state[0] == "failed":
-        raise Stop("needs-decision", "the last deploy ended without a verdict; a person checks staging and records it with deploy-record")
-    last = env.deployed(tick.git_dir)
-    if last is None:
-        raise Stop("needs-decision", "no staging deploy is recorded; a person runs the first and records it with deploy-record")
-    main = f"origin/{tick.ctx['main']}"
-    head = env.git("rev-parse", main).strip()
-    commits = env.git("rev-list", "--first-parent", f"{last}..{main}").split()
-    if not commits:
-        return "deploy: nothing merged since the last staging deploy", 0
-    merges = env.merge_records(tick.git_dir)
-    held = [c for c in commits if merges.get(c, (None, None))[1] != "merge+staging"]
-    if held:
-        return hold(env, tick.git_dir, head, f"{len(held)} of {len(commits)} commits were not merged by the factory at merge+staging")
-    accepted, rejected = env.accepted(tick.git_dir), env.rejected(tick.git_dir)
-    items = env.item_records(tick.git_dir)
-    for c in commits:
-        if merges[c][0] in rejected:
-            return hold(env, tick.git_dir, head, f"issue {merges[c][0]} failed its acceptance check")
-        if (items.get(int(merges[c][0])) or {}).get("state") == "accepting" or c not in accepted:
-            if state is None or state[1] != head or state[0] == "failed":
-                state = ("waiting", head, env.now())
-                env.record_deploy_state(tick.git_dir, state)
-            hours = (env.now() - state[2]) / 3600
-            return (f"deploy: waits at {head[:12]} for {hours:.0f} h: issue {merges[c][0]} is still being accepted",
-                    1 if hours * 3600 >= HOLD_ALERT else 0)
-    if state is not None and state[0] == "held" and state[1] == head:
-        return hold(env, tick.git_dir, head, "qa gate did not deploy this head; the next run waits for main to move")
-    probe(env, runner, "FACTORY_DEPLOY_RUNNER")
-    place = env.exchange(tick.ctx["main"], tick.root, [], pinned=last)
-    try:
-        env.record_deploy_state(tick.git_dir, ("failed", head, env.now()))
-        text, _cost = env.drive(DEPLOY_PROMPT, tick.policy["usd-per-step"], place, runner=runner)
-    finally:
-        env.remove_exchange(place, runner)
-    return record_deploy(env, tick.git_dir, tick.ctx["main"], text or "", head)
-
-
-def record_deploy(env: Env, git_dir: str, main: str, text: str, expected: str | None) -> tuple[str, int]:
-    try:
-        block = rb.check_report(text, "qa", "gate", (SHARED / "result-contract.md").read_text(encoding="utf-8"))
-    except ValueError:
-        return "deploy: the qa gate report has no valid result block; staging may be half deployed: a person checks it", 1
-    if block["verdict"] == "HOLD" and expected is not None:
-        return hold(env, git_dir, expected, "qa gate answered HOLD")
-    if block["verdict"] != "DEPLOYED":
-        return f"deploy: qa gate answered {block['verdict']}; a person checks staging", 1
-    sha = next((t[4:] for t in block["artifacts"].split(" ") if t.startswith("sha:")), "")
-    if not SHA1.match(sha):
-        return "deploy: the report names no full SHA; nothing recorded", 1
-    if env.git_rc(["merge-base", "--is-ancestor", sha, f"origin/{main}"])[0] != 0:
-        return f"deploy: {sha[:12]} is not on origin/{main}; nothing recorded", 1
-    env.record_deployed(git_dir, sha)
-    env.record_deploy_state(git_dir, None)
-    if expected is not None and sha != expected:
-        return f"deploy: staging now runs {sha[:12]}, not the checked {expected[:12]}; main moved during the deploy", 1
-    return f"deploy: staging runs {sha[:12]}", 0
-
-
-def record_from_file(env: Env, path: str) -> tuple[str, int]:
-    """Record a staging deploy a person ran, from its qa gate report."""
-    tick = Tick(env)
-    tick.setup(need_workspace=True)
-    return record_deploy(env, tick.git_dir, tick.ctx["main"], Path(path).read_bytes().decode("utf-8"), None)
-
-
 def run_release(env: Env, number: int) -> tuple[str, int]:
     """The operator's release of an escalated item: the next tick runs its step again."""
     tick = Tick(env)
@@ -1781,9 +1623,6 @@ def main(argv: list[str] | None = None, env: Env | None = None) -> int:
     sub.add_parser("status")
     rou = sub.add_parser("routine")
     rou.add_argument("name", choices=sorted(ROUTINES))
-    sub.add_parser("deploy")
-    rec = sub.add_parser("deploy-record")
-    rec.add_argument("report")
     sub.add_parser("cleanup")
     rel = sub.add_parser("release")
     rel.add_argument("number", type=int)
@@ -1800,10 +1639,6 @@ def main(argv: list[str] | None = None, env: Env | None = None) -> int:
         return exit_for(out)
     if args.cmd == "routine":
         text, code = runtime(run_routine, env, args.name)
-    elif args.cmd == "deploy":
-        text, code = runtime(run_deploy, env)
-    elif args.cmd == "deploy-record":
-        text, code = runtime(record_from_file, env, args.report)
     elif args.cmd == "release":
         text, code = runtime(run_release, env, args.number)
     else:

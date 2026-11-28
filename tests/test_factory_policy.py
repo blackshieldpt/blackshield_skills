@@ -62,7 +62,7 @@ class FactoryPolicyTest(unittest.TestCase):
         self.assertEqual([c["name"] for c in policy["classes"]], ["fix-small", "fix", "plan"])
         self.assertEqual(policy["classes"][0]["when"],
                          {"item": "issue", "max-lines": 150, "tested": True, "unprotected": True})
-        self.assertEqual(policy["classes"][0]["level"], "merge+staging")
+        self.assertEqual(policy["classes"][0]["level"], "merge")
         self.assertEqual((policy["step-runs"], policy["items-per-day"], policy["usd-per-step"]), (2, 5, 20.0))
         for login in ("@first.last", "@a_b"):
             self.assertTrue(fp.LOGIN.match(login), login)
@@ -127,6 +127,13 @@ class FactoryPolicyTest(unittest.TestCase):
     def test_no_section_is_disabled(self):
         self.assertEqual(fp.parse("# Title\n## QA\n- suite: make test\n"),
                          {"enabled": False, "reason": "no ## Factory section"})
+
+    def test_merge_staging_was_removed(self):
+        with self.assertRaises(fp.PolicyError) as caught:
+            fp.parse(BASE + "- class x: item issue, unprotected -> merge+staging\n")
+        self.assertEqual(str(caught.exception), "line 4: the level merge+staging was removed, because the factory no "
+                         "longer deploys; write merge, and a person runs qa gate deploy")
+        self.assertEqual(fp.LEVELS, ["pr", "merge"])
 
     def test_enabled_no(self):
         self.assertIs(fp.parse("## Factory\n- enabled: no\n")["enabled"], False)
@@ -243,7 +250,7 @@ class FactoryPolicyTest(unittest.TestCase):
                     fp.glob_regex(pattern)
 
     def test_always_protected_paths(self):
-        policy = fp.parse(BASE + "- mode: live\n- class any: item issue -> merge+staging\n")
+        policy = fp.parse(BASE + "- mode: live\n- class any: item issue -> merge\n")
         for path in ("CLAUDE.md", "sub/AGENTS.md", "claude.md", "CODEOWNERS", "docs/CODEOWNERS", ".gitmodules",
                      ".mcp.json", ".claude/skills/x/SKILL.md", "pkg/.claude/settings.json", ".agents/a",
                      ".github/workflows/ci.yml", ".forgejo/workflows/ci.yml", ".gitea/workflows/ci.yml",
@@ -255,10 +262,10 @@ class FactoryPolicyTest(unittest.TestCase):
                 result = fp.classify(policy, dict(SMALL, paths=[path]))
                 self.assertEqual(result["level"], "pr")
                 self.assertEqual(result["always-protected"], [path])
-        self.assertEqual(fp.classify(policy, dict(SMALL, paths=["src/a.go"]))["level"], "merge+staging")
+        self.assertEqual(fp.classify(policy, dict(SMALL, paths=["src/a.go"]))["level"], "merge")
 
     def test_special_changes_are_pr(self):
-        policy = fp.parse(BASE + "- mode: live\n- class any: item issue -> merge+staging\n")
+        policy = fp.parse(BASE + "- mode: live\n- class any: item issue -> merge\n")
         result = fp.classify(policy, dict(SMALL, special=True))
         self.assertEqual((result["class"], result["level"], result["effective"]), ("any", "pr", "pr"))
 
@@ -302,7 +309,7 @@ class FactoryPolicyTest(unittest.TestCase):
     def test_first_matching_class_wins(self):
         policy = fp.parse(live(doc_example()))
         result = fp.classify(policy, SMALL)
-        self.assertEqual((result["class"], result["level"]), ("fix-small", "merge+staging"))
+        self.assertEqual((result["class"], result["level"]), ("fix-small", "merge"))
         lines = live(doc_example()).splitlines()
         small = next(i for i, l in enumerate(lines) if l.startswith("- class fix-small:"))
         broad = next(i for i, l in enumerate(lines) if l.startswith("- class fix:"))
@@ -326,14 +333,14 @@ class FactoryPolicyTest(unittest.TestCase):
         self.assertEqual(fp.classify(policy, dict(SMALL, lines=150))["class"], "fix-small")
 
     def test_non_issue_items_are_pr(self):
-        policy = fp.parse(BASE + "- mode: live\n- class p: item plan -> merge\n- class v: item prove -> merge+staging\n")
+        policy = fp.parse(BASE + "- mode: live\n- class p: item plan -> merge\n- class v: item prove -> merge\n")
         result = fp.classify(policy, dict(SMALL, item="plan"))
         self.assertEqual((result["class"], result["level"]), ("p", "pr"))
         self.assertEqual(fp.classify(policy, dict(SMALL, item="prove"))["level"], "pr")
 
     def test_shadow_mode(self):
         result = fp.classify(fp.parse(doc_example()), SMALL)
-        self.assertEqual((result["level"], result["effective"]), ("merge+staging", "pr"))
+        self.assertEqual((result["level"], result["effective"]), ("merge", "pr"))
         no_mode = doc_example().replace("- mode: shadow\n", "")
         self.assertEqual(fp.classify(fp.parse(no_mode), SMALL)["effective"], "pr")
         result = fp.classify(fp.parse(live(doc_example())), SMALL)

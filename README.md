@@ -243,8 +243,8 @@ flowchart TD
   restrict merges into its default branch to that credential's identity and the maintainers who merge
   the work the policy leaves at `pr`. Anything the engine cannot move
   on is labelled `factory:needs-human` and assigned to the policy's maintainers. Proving steps are not
-  part of it; the separate `deploy` routine runs `qa gate deploy` only for what the factory merged at
-  `merge+staging` and `qa` accepted. The states and labels are in `coding/skills/factory/references/states.md`. Unattended runs need the host setup in `coding/skills/factory/references/runtime.md`: each step runs as another user through a step runner, and `live` mode, or any tick whose environment holds `FACTORY_MERGE_TOKEN`, refuses to start without one.
+  part of it, and the factory never deploys: it stops at the merge, and the tick's report says when an
+  accepted change is ready for a person's `qa gate deploy`. The states and labels are in `coding/skills/factory/references/states.md`. Unattended runs need the host setup in `coding/skills/factory/references/runtime.md`: each step runs as another user through a step runner, and `live` mode, or any tick whose environment holds `FACTORY_MERGE_TOKEN`, refuses to start without one.
   *Triggers:* "run the factory tick", "advance the software factory", "show the factory status", "what
   is the factory working on", "would the factory prove issue N first".
 
