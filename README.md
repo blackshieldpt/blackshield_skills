@@ -78,7 +78,7 @@ ready-to-copy example.
   `python3 -m unittest discover -s coding/skills/audit-codebase-security/scripts -p 'test_*.py'`.
   *Triggers:* "find vulnerabilities", "security audit".
 
-#### QA
+#### QA and formal verification
 
 - **`qa`** checks code that has already merged, by running it. `accept <issue N | PR N | plan N>`
   writes acceptance criteria from the issue, PR or plan (never the diff), starts the app from a
@@ -90,6 +90,15 @@ ready-to-copy example.
   edits code, merges or pushes, and `--file` hands failures to `file-issue` for your yes.
   *Triggers:* "check that issue N works now that it is merged", "which merge broke main", "is main
   ready to release".
+
+- **`verify-formal`** checks one promise the code makes with a TLA+ model (checked by TLC) or a
+  Go fuzz target. `assess` rates where a model beats a test and builds nothing. `create` builds
+  the check, proves it can fail, replays every counterexample against the real code, and leaves
+  a project-local verify skill with a `check.sh` that fails once the covered code changes. It
+  never edits product code. TLC needs Java 11+; the pinned jar is downloaded and checksummed on
+  first use. After editing the scripts, run `sh coding/skills/verify-formal/scripts/selftest.sh`.
+  *Triggers:* "model-check this race", "can these two requests interleave badly", "is this worth
+  formal verification".
 
 #### Planning
 
@@ -222,7 +231,7 @@ which has no evals:
 claude plugin eval ./<plugin> --no-publish --trust-plugin
 ```
 
-- A full coding suite is 37 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
+- A full coding suite is 39 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
   case. Use `--case <glob>` or `--runs 1` while iterating.
 - Cases with a `context.scaffold_script` need `--scaffold`. Without it the fixture is not
   placed and the case is a false negative.
