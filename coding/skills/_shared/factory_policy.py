@@ -36,6 +36,10 @@ class PolicyError(Exception):
     pass
 
 
+class HiddenHeading(PolicyError):
+    """A refused heading in a file with no `## Factory` line: it matters only when a later rule file has a section."""
+
+
 class RefError(Exception):
     pass
 
@@ -45,6 +49,12 @@ CONTAINERS = re.compile(r"[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*")
 # An HTML tag or comment, quoted attribute values included (an autolink and `< x >` show as text);
 # and a line that is an ATX heading.
 TAG = re.compile(r"<(?![A-Za-z][A-Za-z0-9+.-]{1,31}:)(?=[A-Za-z/!?])(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+# Letters that look like a Latin letter, mapped to it: a heuristic, not Unicode's full confusables skeleton.
+CONFUSABLES = str.maketrans({
+    "а": "a", "с": "c", "о": "o", "р": "p", "у": "y", "х": "x", "е": "e", "т": "t", "г": "r",  # Cyrillic
+    "ο": "o", "α": "a", "τ": "t", "ρ": "p", "υ": "y", "γ": "y", "κ": "k",  # Greek
+    "ƒ": "f", "ɑ": "a", "ᴄ": "c", "ᴏ": "o", "ʀ": "r", "ʏ": "y", "ɾ": "r", "ⲥ": "c",  # Latin extended, Coptic
+})
 ATX = re.compile(r"[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*#{1,6}(?:[ \t]|$)")
 
 
@@ -54,13 +64,16 @@ def section(text: str) -> list[tuple[int, str]] | None:
     if text.startswith("\ufeff"):
         text = text[1:]  # renderers drop a leading byte order mark
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    starts = [i for i, line in enumerate(lines) if line.rstrip() == "## Factory"]
+    refused = PolicyError if starts else HiddenHeading
     for i, line in enumerate(lines):
         # A heading a reader sees that mentions Factory and is not the exact line could hide the
         # section, and read_rules would then read AGENTS.md. A line is heading-like when, past its
         # quote and list markers, it starts with #, when the next line underlines it, or when it
         # holds an HTML heading tag (an underlined heading is the whole paragraph above the line); its
-        # letters, tags and link targets stripped and entities decoded and NFKC-normalised, must then
-        # not contain factory or a seven-letter non-ASCII look-alike.
+        # letters, tags and link targets stripped, entities decoded, NFKC-normalised and look-alikes
+        # mapped to Latin, must then not contain factory, nor a seven-letter mix of ASCII letters that
+        # stand where factory has them with other letters.
         if line.rstrip() == "## Factory":
             continue
         rest = line[CONTAINERS.match(line).end():]
@@ -75,14 +88,16 @@ def section(text: str) -> list[tuple[int, str]] | None:
             letters = unicodedata.normalize("NFKC", html.unescape(shown))
             letters = "".join(c for c in letters if c.isalpha()).casefold()
             windows = (letters[k:k + 7] for k in range(len(letters) - 6))
-            if "factory" in letters or any(not w.isascii() and all(not c.isascii() or c == f for c, f in zip(w, "factory"))
-                                           for w in windows):
-                raise PolicyError(f"line {i + 1}: a heading that mentions factory must be exactly the line ## Factory")
-    starts = [i for i, line in enumerate(lines) if line.rstrip() == "## Factory"]
+            # each look-alike letter read as the Latin letter it shows; or a letter the table does not know
+            # beside two or more ASCII letters that all stand where factory has them
+            if "factory" in letters.translate(CONFUSABLES) or any(
+                    not w.isascii() and sum(c.isascii() for c in w) >= 2
+                    and all(not c.isascii() or c == f for c, f in zip(w, "factory")) for w in windows):
+                raise refused(f"line {i + 1}: a heading that mentions factory must be exactly the line ## Factory")
     if not starts:
         for i, line in enumerate(lines):
             if re.search(r"</?h[1-6]", line, re.I):  # an HTML heading split over lines could read Factory
-                raise PolicyError(f"line {i + 1}: an HTML heading in a file with no ## Factory line")
+                raise HiddenHeading(f"line {i + 1}: an HTML heading in a file with no ## Factory line")
         return None
     start = starts[0]
     # A renderer may hide or show as code what follows a fence, HTML or a comment, so the
@@ -321,15 +336,21 @@ def read_rules(repo_dir: str, ref: str, git=None) -> tuple[str, str] | None:
     code, _ = git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])
     if code != 0:
         raise RefError(f"ref not found: {ref}")
+    hidden = None
     for name in RULE_FILES:
         code, text = git(["show", f"{ref}:{name}"])
         if code != 0:
             continue
         try:
             found = section(text)
+        except HiddenHeading as exc:  # it could hide a section only from a later file that has one
+            hidden = hidden or PolicyError(f"{name}, {exc}")
+            continue
         except PolicyError as exc:
             raise PolicyError(f"{name}, {exc}") from None
         if found is not None:
+            if hidden is not None:
+                raise hidden
             return name, text
     return None
 

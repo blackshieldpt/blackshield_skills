@@ -135,7 +135,7 @@ class FactoryPolicyTest(unittest.TestCase):
                      "## Fac&shy;tory", "## \u24bbactory", "> ## Factory", "- ## Factory", "1. Factory\n===",
                      "## [Factory](x)", "## Factory {#id}", "## Factory :gear:", "## Factory setup", "> - ## Factory",
                      "## Factory notes", "## The f\u0430ctory", "1. ## Factory", "> Factory\n> ===", "## Fac<b></b>tory",
-                     "## [Fac](x)tory", "## Fac[](x)tory", "## [Fac][a]tory", '## Fac<span title="a>b">tory</span>',
+                     "## \u0192\u0430\u0441t\u043er\u0443", "## \ua730actory", "## Our fac\u0167ory", "## \u0192\u0430\u0441\u03c4\u043e\u0433\u0443", "## [Fac](x)tory", "## Fac[](x)tory", "## [Fac][a]tory", '## Fac<span title="a>b">tory</span>',
                      "## <1 Factory>", "## < Factory >", "## <https://Factory>"):
             with self.subTest(line=line):
                 with self.assertRaises(fp.PolicyError) as caught:
@@ -169,9 +169,25 @@ class FactoryPolicyTest(unittest.TestCase):
             with self.subTest(claude=text[:16]):
                 with self.assertRaises(fp.PolicyError):
                     fp.read_rules(".", "origin/main", git=git)
+        files.pop("AGENTS.md")  # with no later section to hide, a hidden heading leaves the repository without a policy
+        for text in ("<h1>Project</h1>\n", "## Factory setup\n- enabled: yes\n", " ## Factory\n- enabled: yes\n"):
+            files["CLAUDE.md"] = text
+            with self.subTest(alone=text[:16]):
+                try:
+                    self.assertIsNone(fp.read_rules(".", "origin/main", git=git))
+                except fp.PolicyError as error:
+                    self.fail(f"refused: {error}")
+        files["CLAUDE.md"] = BASE + "\n<h1>Notes</h1>\n> ## Factory\n"  # in the file whose section counts, it still stops
+        with self.assertRaises(fp.PolicyError) as caught:
+            fp.read_rules(".", "origin/main", git=git)
+        self.assertEqual(str(caught.exception), "CLAUDE.md, line 6: a heading that mentions factory must be exactly the line ## Factory")
         for text in (BASE.replace("## Factory", "## Factory  "), "Factory\n" + BASE, "The factory merges what it classified.\n" + BASE,
                      "## F\u00fcrsten\n" + BASE, BASE + "## Notes\n<h2>Fac\ntory</h2>\n", "- Factory: see below\n" + BASE,
-                     BASE + "## Notes\nsee below\n---\n", "When a < b and c > d, the factory waits.\n" + BASE):  # an underlined paragraph ends at a heading above it
+                     BASE + "## Notes\nsee below\n---\n", "When a < b and c > d, the factory waits.\n" + BASE,
+                     "## \u0423\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0430\n" + BASE, "## \u958b\u767a\u74b0\u5883\u306e\u8a2d\u5b9a\u65b9\u6cd5\n" + BASE,
+                     "## \u03a3\u03c5\u03bd\u03b5\u03b9\u03c3\u03c6\u03bf\u03c1\u03ac\n" + BASE,
+                     "## Работа с YAML\n" + BASE, "## Описание yarn\n" + BASE, "## Сборка через Yarn\n" + BASE,
+                     "## Ρυθμίσεις YAML\n" + BASE):  # non-Latin headings are no look-alikes  # an underlined paragraph ends at a heading above it
             with self.subTest(text=text[:20]):
                 try:
                     fp.parse(text)
@@ -357,6 +373,7 @@ class FactoryPolicyTest(unittest.TestCase):
             "tested a string": with_when(tested="yes"),
             "unknown condition": with_when(reviewed=True),
             "protected without unprotected": dict(policy, protected=["token/**"]),
+            "mode production": dict(policy, mode="production"),
         }
         for name, bad in bad_policies.items():
             with self.subTest(policy=name):
@@ -372,6 +389,11 @@ class FactoryPolicyTest(unittest.TestCase):
         lines[small], lines[broad] = lines[broad], lines[small]
         result = fp.classify(fp.parse("\n".join(lines) + "\n"), SMALL)
         self.assertEqual((result["class"], result["level"]), ("fix", "pr"))
+
+    def test_a_class_counts_only_for_its_item_kind(self):
+        policy = fp.parse(BASE + "- mode: live\n- class plans: item plan -> merge\n- class fixes: item issue -> pr\n")
+        self.assertEqual(fp.classify(policy, SMALL)["class"], "fixes")
+        self.assertEqual(fp.classify(policy, dict(SMALL, item="plan"))["class"], "plans")
 
     def test_no_class_is_pr(self):
         result = fp.classify(fp.parse(BASE + "- mode: live\n"), SMALL)

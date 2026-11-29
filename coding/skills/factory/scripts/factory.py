@@ -106,6 +106,10 @@ class Stop(Exception):
         self.code = code
 
 
+class Unclaimed(Stop):
+    """The forge refused an item's claim label: nothing ran, and only that item waits."""
+
+
 class RunnerBusy(Stop):
     """The step runner did not start the step: its fixed unit name is still loaded by an earlier one."""
 
@@ -808,6 +812,10 @@ class Tick:
         except Stop:
             self.notes.append(f"issue {item.number}: could not assign the maintainers")
 
+    def escalated_on_disk(self, item: Item) -> bool:
+        """The item's escalation is in the record on disk, not only in memory (it is set before the save)."""
+        return item.escalated is not None and item.saved == item_line(item.number, item.entry())
+
     def release(self, item: Item) -> None:
         """Before a credential refusal stops the tick: the record first (relabel writes it before any forge
         call), then the labels, best effort."""
@@ -1040,7 +1048,7 @@ class Tick:
         entry = {"kind": kinds[0] if kinds else "issue", "state": INITIAL[kinds[0] if kinds else "issue"],
                  "runs": 0, "day": self.env.today(), "plan": fresh.plan, "flags": set(), "escalated": None}
         item = Item.from_record(fresh.record, entry, None)
-        self.relabel(item, [f"factory:day:{self.env.today()}"], [])
+        self.display(item, [f"factory:day:{self.env.today()}"], [])  # the record counts the day; the label displays it
         if len(kinds) != 1 or (item.kind == "plan" and item.plan is None):
             self.escalate(item, "stop-condition", "-", None)
             return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
@@ -1139,7 +1147,7 @@ class Tick:
             reason = exc.reason
         except Exception:  # noqa: BLE001 - one item's failure must not stop the others
             reason = "stop-condition"
-        if item.escalated is not None and item.saved == item_line(item.number, item.entry()):  # fn escalated it in the record, then the forge refused the comment or a label
+        if self.escalated_on_disk(item):  # fn escalated it in the record, then the forge refused the comment or a label
             self.notes.append(f"issue {item.number}: escalated in the record; the forge refused its comment or labels")
             return None
         try:
@@ -1200,12 +1208,19 @@ class Tick:
                 return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
             if item.state not in (INITIAL[item.kind], "pr-open"):
                 if item.flag("rebase"):  # recorded by an earlier version, which asked resolve-issue to rebase
+                    if item.pr:  # back to pr-open, so that a person's rebase and merge is seen once released
+                        self.set_state(item, "pr-open", also=("factory:rebase",))
+                    else:
+                        self.relabel(item, [], ["factory:rebase"])
                     self.escalate(item, "needs-decision", f"rebase pull request {item.pr}", None, extra=REBASE)
                     return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
                 if not item.open and item.state != "accepting":
                     self.escalate(item, "needs-decision", "-", None)
                     return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}"]}
-                return self.step(item)
+                try:
+                    return self.step(item)
+                except Unclaimed:
+                    continue
         for item in waiting:
             if item.kind == "issue" and not item.flag("needs-human"):
                 if not item.open:
@@ -1213,18 +1228,34 @@ class Tick:
                     return {"verdict": "ESCALATED", "artifacts": [f"issue:{item.number}", f"pr:{item.pr}"]}
                 sha = self.guarded(item, self.merge_candidate)
                 if sha:
-                    return self.merge(item, sha)
+                    try:
+                        return self.merge(item, sha)
+                    except Unclaimed:
+                        continue
         fresh = [i for i in fresh if i.open]
         if fresh and self.started_today() < self.policy["items-per-day"]:
             for item in fresh:
                 if self.admitted(item):
-                    return self.admit(item)
+                    try:
+                        return self.admit(item)
+                    except Unclaimed:
+                        continue
         elif fresh:
             self.notes.append("the items-per-day budget is spent; new items wait for tomorrow")
         return {"verdict": "IDLE", "artifacts": []}
 
-    def claim(self, item: Item) -> None:
-        self.relabel(item, ["factory:claimed"], [])
+    def claim(self, item: Item, also: tuple = ()) -> None:
+        """Claim the item, in the record first; when the forge refuses the label, nothing has run yet, so the
+        claim leaves the record again and the next tick retries instead of finding a step that did not finish."""
+        try:
+            self.relabel(item, ["factory:claimed", *also], [])
+        except Stop as exc:
+            if exc.reason == "auth":
+                raise
+            item.flags -= {"claimed", *(l[len("factory:"):] for l in also)}
+            self.save(item)
+            self.notes.append(f"issue {item.number}: the forge refused its claim label; it waits, and the next tick tries again")
+            raise Unclaimed(exc.reason, str(exc), exc.code) from None
         self.reset()
 
     def merge(self, item: Item, sha: str) -> dict:
@@ -1235,8 +1266,7 @@ class Tick:
                                       for c in self.policy["classes"]):
             raise Stop("stop-condition", "FACTORY_MERGE_METHOD=rebase lands each commit, but the policy's docs and "
                        "unprotected conditions judge the pull request's net change; use squash or merge")
-        self.claim(item)
-        self.relabel(item, ["factory:merging"], [])
+        self.claim(item, also=("factory:merging",))
         artifacts = [f"issue:{item.number}", f"pr:{item.pr}"]
         refused = None
         self.env.record_merge_intent(self.git_dir, item.number, item.pr, sha)
@@ -1324,7 +1354,10 @@ class Tick:
             if exc.reason == "auth" or isinstance(exc, RunnerBusy):
                 self.release(item)
                 raise
-            self.escalate(item, exc.reason, prompt, block, extra=f"The engine stopped because {exc}.")
+            if self.escalated_on_disk(item):  # the step escalated it, then the forge refused the comment or a label
+                self.notes.append(f"issue {item.number}: escalated in the record; the forge refused its comment or labels")
+            else:
+                self.escalate(item, exc.reason, prompt, block, extra=f"The engine stopped because {exc}.")
         finally:
             try:
                 if self.place != self.work:

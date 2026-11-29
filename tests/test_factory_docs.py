@@ -186,6 +186,13 @@ class FactoryDocsTest(unittest.TestCase):
                          "factory-staging-deployed", "- `merge+staging`:", "`merge+staging` and `qa` accepted"):
                 with self.subTest(path=path.name, gone=gone):
                     self.assertNotIn(gone, read(path))
+        self.assertIn("it holds the lock, the item, label, head and merge records, and the gitignored `plans/`", flat(text))
+        policy_doc = flat(read(SHARED_POLICY))
+        for sentence in ("The level is `pr` or `merge`. The level `merge+staging`, which earlier versions accepted, is an error "
+                         "that says so: the factory no longer deploys.",
+                         "The factory never deploys. When an item's acceptance check passes, the tick's report says that its "
+                         "merged change is ready for a person's `qa gate deploy`."):
+            self.assertIn(sentence, policy_doc)
         self.assertIn("run the deploy steps as a separate user or from CI)",
                       read(CODING / "qa" / "references" / "release-gate.md"))
         self.assertNotIn("see Maintenance notes", read(CODING / "qa" / "references" / "release-gate.md"))
@@ -215,6 +222,10 @@ class FactoryDocsTest(unittest.TestCase):
                 "the engine writes the record before it changes a label or posts an escalation comment, so a refused label never "
                 "changes the item's state, and an item whose escalation the forge refuses is escalated in the record all the same",
                 "When 1000 issues or more carry one kind label, the tick reads the first 1000 the forge lists and says so",
+                "A claim is the exception: when the forge refuses `factory:claimed` (or a merge's `factory:merging`), nothing has "
+                "run yet, so the claim leaves the record again, the report says so and the tick goes on to the next item; the next "
+                "tick tries it again.",
+                "drops the flag, goes back to `pr-open` when it has a pull request, and escalates the same way",
                 "the tick's report asks a person to rebase the pull request and merge it",
                 "the tick's report says that the item's merged change is ready for a person's `qa gate deploy`"):
             with self.subTest(sentence=sentence[:40]):
@@ -236,6 +247,12 @@ class FactoryDocsTest(unittest.TestCase):
                          "such as `## Factory setup`, must be renamed: a false refusal accepted on purpose",
                          "such as a list item above a rule or a front-matter line above its closing `---`",
                          "A file with no `## Factory` line that holds an HTML heading tag anywhere is refused too",
+                         "A refusal in a file without a `## Factory` line counts only when a later rule file has a section it could "
+                         "hide",
+                         "is read as that Latin letter first, so `## Fаctоry` and `## ƒасtоrу` are refused; so is a seven-letter run "
+                         "that mixes other letters with two or more ASCII letters all standing where `factory` has them, such as "
+                         "`## ꜰactory`; "
+                         "a heading wholly in another script, such as `## Установка`, is not",
                          "the tick's report names the file and the line it read the section from"):
             self.assertIn(sentence, flat(read(SHARED_POLICY)))
         self.assertNotIn("`resolve-issue` rebases next", flat(read(STATES)))
