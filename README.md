@@ -209,12 +209,12 @@ which has no evals:
 claude plugin eval ./<plugin> --no-publish --trust-plugin
 ```
 
-- A full coding suite is 31 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
+- A full coding suite is 32 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
   case. Use `--case <glob>` or `--runs 1` while iterating.
 - Cases with a `context.scaffold_script` need `--scaffold`. Without it the fixture is not
   placed and the case is a false negative.
-- The behavioural cases `review-stays-read-only` and `review-comment-without-pr-does-not-post` also
-  need `--allow-tools Bash Edit Write`. They run up to 30 turns each and cost more than a
+- The behavioural cases `review-stays-read-only`, `review-comment-without-pr-does-not-post` and
+  `review-manual-output-has-no-machine-block` also need `--allow-tools Bash Edit Write`. They run up to 30 turns each and cost more than a
   trigger case.
 - Results land in `<plugin>/evals/results/` (ignored).
 
