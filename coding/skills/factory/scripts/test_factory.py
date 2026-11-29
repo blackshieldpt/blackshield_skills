@@ -517,6 +517,8 @@ class DriveTest(unittest.TestCase):
         rule = passed[passed.index("--append-system-prompt") + 1]
         self.assertEqual(rule, factory.STEP_RULE)
         self.assertIn("not the end of this task", rule)
+        self.assertIn("`/security-review`", rule)
+        self.assertIn("never return while a subagent you started is still working", rule)
 
     def test_reads_verbose_output(self):
         out = json.dumps([{"type": "system"}, {"type": "result", "total_cost_usd": 0.5,
