@@ -57,8 +57,9 @@ the issue says. The engine therefore guards who approved which text:
   a maintainer after the pin, count. A label renamed or recreated into a factory name stops the
   tick.
 - It admits an issue only if nothing changed it after the maintainer's label (its last update
-  is no later than the label). Otherwise it escalates, and a maintainer clearing that escalation
-  approves the text as it then stands.
+  is no later than the label, and an issue without an update time counts as changed). Otherwise
+  it escalates, and a maintainer clearing that escalation approves the text as it stood when they
+  cleared it; a change after that escalates again.
 - It fingerprints the title, the body, and every comment not written by a maintainer or by the
   factory. Before each step, and again before it accepts a step's pull request, the issue must
   still have `factory:fix`, still be open (for `resolve-issue`), and match the fingerprint.

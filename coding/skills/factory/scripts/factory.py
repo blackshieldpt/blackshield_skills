@@ -43,6 +43,8 @@ STEPS = {
     "accepting": ("qa", ["ACCEPT", "REJECT", "INCONCLUSIVE", "STOPPED"]),
 }
 EXIT_BUSY = 75
+# A label event and the issue update it causes can differ by a moment on the forge's clock.
+SAME_MOMENT = datetime.timedelta(seconds=5)
 
 
 class Stop(Exception):
@@ -279,6 +281,15 @@ class Tick:
         at = when(events[-1].get("created_at"))
         return at if at > max(when(after), when(pin["at"])) else None
 
+    @staticmethod
+    def changed_since(issue: dict, moment: datetime.datetime) -> bool:
+        """The issue was updated after `moment`; an issue without a readable update time counts as
+        changed."""
+        updated = issue.get("updated_at")
+        if not updated or when(updated) == when(""):
+            return True
+        return when(updated) > moment + SAME_MOMENT
+
     def pin_labels(self) -> None:
         """Create the factory's labels, pin their ids on first sight, and stop if one was replaced."""
         pins = self.state.setdefault("labels", {})
@@ -374,7 +385,13 @@ class Tick:
             issue = self.forge.call("issue", "view", n)
             if NEEDS_HUMAN in issue["labels"]:
                 continue
-            if self.by_maintainer(int(n), "unlabeled", NEEDS_HUMAN, after=item.get("escalated_at", "")):
+            cleared = self.by_maintainer(int(n), "unlabeled", NEEDS_HUMAN, after=item.get("escalated_at", ""))
+            if cleared:
+                if item.get("escalation") == "text" and self.changed_since(issue, cleared):
+                    item["state"] = item.pop("resume")
+                    self.escalate(int(n), item, "needs-decision", "The issue changed again after a maintainer "
+                                  "cleared the escalation, so that clearing does not approve it.", kind="text")
+                    continue
                 item["state"], item["runs"] = item.pop("resume"), 0
                 if item.get("escalation") == "text":
                     item["text"] = self.fingerprint(issue)
@@ -417,7 +434,7 @@ class Tick:
             self.state["items"][str(n)] = item
             self.state["admitted"][self.today] = self.state["admitted"].get(self.today, 0) + 1
             self.save()
-            if when(full.get("updated_at")) > labelled + datetime.timedelta(seconds=60):
+            if self.changed_since(full, labelled):
                 # Edited, commented on or relabelled after the maintainer's label: the label may
                 # not cover what the issue says now.
                 self.escalate(n, item, "needs-decision", "The issue changed after a maintainer labelled it "

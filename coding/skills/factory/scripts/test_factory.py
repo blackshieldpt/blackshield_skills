@@ -67,6 +67,7 @@ class FakeForge:
 
     def unlabel(self, n: int, label: str, actor: str, at: str = "2999-01-02T00:00:00Z") -> None:
         self.issues[n]["labels"].remove(label)
+        self.issues[n]["updated_at"] = max(self.issues[n]["updated_at"], at)
         self.events[n].append({"event": "unlabeled", "label": label, "label_id": self.label_ids[label],
                                "actor": actor, "created_at": at})
 
@@ -392,6 +393,27 @@ class TrustTest(Base):
         self.tick(step)
         self.assertEqual(self.item(7)["state"], "escalated")
         self.assertIsNone(self.item(7)["pr"])
+
+    def test_a_change_after_the_clearing_is_not_approved(self):
+        self.forge.issue(7)
+        self.forge.issues[7]["updated_at"] = "2999-01-01T01:00:00Z"
+        self.tick(Driver())
+        self.forge.unlabel(7, factory.NEEDS_HUMAN, "maint")
+        self.forge.issues[7]["body"] = "slipped in after the maintainer cleared it"
+        self.forge.issues[7]["updated_at"] = "2999-01-03T00:00:00Z"
+        driver = Driver(None)
+        self.tick(driver)
+        self.assertEqual(driver.prompts, [])
+        self.assertEqual(self.item(7)["state"], "escalated")
+        self.assertIn("changed again after a maintainer cleared", self.forge.comments[-1][1])
+
+    def test_an_issue_without_an_update_time_counts_as_changed(self):
+        self.forge.issue(7)
+        self.forge.issues[7]["updated_at"] = ""
+        driver = Driver(None)
+        self.tick(driver)
+        self.assertEqual(driver.prompts, [])
+        self.assertEqual(self.item(7)["state"], "escalated")
 
     def test_a_non_text_escalation_does_not_approve_new_text(self):
         self.forge.issue(7)
