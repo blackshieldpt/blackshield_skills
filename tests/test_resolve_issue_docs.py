@@ -687,5 +687,17 @@ class NestedReportTest(unittest.TestCase):
                       "for its result before anything else in this phase", phase6)
 
 
+
+class AttributionTest(unittest.TestCase):
+    """A step once copied a `Co-Authored-By` trailer and a "Generated with" line from earlier PRs
+    although the host's attribution setting was off."""
+
+    def test_no_attribution_is_copied(self) -> None:
+        text = normalise(read(SKILL.parent / "references" / "pr-and-merge.md"))
+        self.assertIn("Add no attribution of your own", text)
+        self.assertIn("never one copied from the history or from other PRs' bodies", text)
+        self.assertNotIn("trailer used elsewhere in the history", text)
+
+
 if __name__ == "__main__":
     unittest.main()
