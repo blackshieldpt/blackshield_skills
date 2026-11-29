@@ -1,7 +1,7 @@
 ---
 name: review
 description: "This skill should be used when the user asks for a review of code changes — a diff, branch, PR, commit, or files under version control — in a git repository: \"review my changes\", \"quick review of my branch\", \"review PR N\", \"look this over before I open a PR\", or \"review commit X\", with or without `--comment`, and even when they also ask to fix what it finds (it only reviews); invoked by resolve-issue as `review quick issue N`. A refutation-vetted, read-only audit across correctness, security, tests, performance, debt, dependencies and docs: every finding opened at the cited line, HIGH and MED findings sent to fresh-context refuters where the host has subagents, and a ranked findings table with an APPROVE / REVISE / BLOCK verdict. It never edits code. Not for documents, plans (a handoff plan under plans/ is coding:review-plan), prose, or a snippet pasted in chat; a bare \"code review\" naming no branch, PR or diff is the built-in /code-review. Requires git; PR targets use the bundled forge adapter."
-version: 0.9.1
+version: 0.8.1
 argument-hint: "[PR number | commit | A..B | paths] [issue N] [quick | deep] [security | tests | perf] [--comment]"
 ---
 
@@ -288,19 +288,6 @@ Severity mapping for that handoff: HIGH with data loss, corruption, silent wrong
 or a reachable security hole → `critical`; other HIGH → `high`; MED → `medium`; LOW →
 `low`. If the user wants a finding filed, that is `file-issue`; fixed, `resolve-issue`.
 Never start either unasked.
-
-Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
-stop included; the final report carries the result block it defines, placed as its rule 1
-says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
-A run that ends on a question for which this skill's row in that file names no verdict
-prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `branch`, `pr`,
-`commit`, `range`, `paths`, `issue`. Its `verdict` is one of `APPROVE`, `REVISE`, `BLOCK`,
-`STOPPED`. Its `artifacts` use `pr:`, `issue:`, `sha:`. Its `kind` lists the kinds of the
-findings it reported. Its `severity` follows this skill's row in that file. Its `escalate` follows this
-skill's row in that file. The posted comment never includes the result block. With
-`--comment`, print the result block after the post's outcome, so it ends the run's last
-message. When fixes were requested, the `/coding:resolve-issue` line comes immediately
-before the result block.
 
 ## Invocation variants
 

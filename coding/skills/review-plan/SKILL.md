@@ -1,7 +1,7 @@
 ---
 name: review-plan
 description: "This skill should be used when the user asks to \"review plan N\", \"review plans/003-x.md\", \"critique this handoff plan\", \"tighten the plan\", or \"check the plan before dispatching it\" — a plan written by coding:improve under plans/ (or advisor-plans/). It critiques the plan against the handoff template and the per-plan falsifiability gate, has a fresh-context subagent read it cold when it was written this session, attacks the fix with a premise verifier when the plan qualifies, and tightens the plan file. Never edits source code. Not for reviewing code changes (coding:review) or prose documents with no plan template behind them."
-version: 0.3.0
+version: 0.2.0
 argument-hint: "<plan file | plan number> [quick | deep]"
 ---
 
@@ -108,11 +108,3 @@ in the plan, by section; what the cold read and premise verifier found and
 which of it you accepted or rejected (with the reason); and which model ran each pass, or
 that it ran `unvetted`. State it plainly; REVISE or REJECT is a valid verdict, and better
 than a padded list of nits.
-
-Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
-stop included; the final report carries the result block it defines, placed as its rule 1
-says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
-A run that ends on a question for which this skill's row in that file names no verdict
-prints `STOPPED` with `escalate: needs-decision`. Its `mode` is `-`. Its `verdict` is one
-of `READY`, `REVISE`, `REJECT`, `STOPPED`. Its `artifacts` use `plan:`. Its `kind` is `-`.
-Its `severity` is `-`. Its `escalate` follows this skill's row in that file.

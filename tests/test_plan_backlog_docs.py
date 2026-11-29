@@ -636,5 +636,35 @@ class PlanSkillHarnessTest(unittest.TestCase):
         )
 
 
+
+class ImproveFormalCheckTest(unittest.TestCase):
+    """A plan whose change involves an interleaving is assessed by verify-formal while it is
+    written, and gets a create step when a model is worth it."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.text = normalise(read(IMPROVE_SKILL))
+
+    def test_plans_with_an_interleaving_get_a_formal_check(self) -> None:
+        for phrase in (
+            "**A formal check when the change involves an interleaving**",
+            "run `coding:verify-formal assess <the area>` yourself (Skill tool; `assess` only reads, so Hard Rule 2 holds)",
+            "quote its rating in the plan's Current state",
+            "runs `/coding:verify-formal create <the promise the change must keep, with the file:line of the guard>` in the executor's worktree",
+            "Scope names `verification/<area>/` and the `verify-<area>` skill",
+            "**FINDING**, STOP and report (the plan's approach is wrong)",
+            "**UNDECIDED** or **NOT RUN**, report it, never as passed",
+            "When `assess` says a model is not worth it, quote why and write no step.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.text)
+
+    def test_formal_check_sits_in_the_plan_writing_list(self) -> None:
+        start = self.text.index("Write each plan **for the weakest plausible executor**")
+        end = self.text.index("**Before reporting the plans, invoke `coding:review-plan`")
+        self.assertIn("**A formal check when the change involves an interleaving**",
+                      self.text[start:end])
+
+
 if __name__ == "__main__":
     unittest.main()

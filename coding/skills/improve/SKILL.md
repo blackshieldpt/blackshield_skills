@@ -1,7 +1,7 @@
 ---
 name: improve
 description: "This skill should be used when the user asks to \"audit this codebase\", \"find improvement opportunities\", \"what should we fix or improve\", \"what should we build next\", \"suggest a roadmap\", or \"write a plan for X that another agent can execute\". It surveys the repository as a senior advisor across bugs, security, performance, test coverage, tech debt, migrations, DX, docs and product direction, refutes its own HIGH and MED findings with fresh-context verifiers, and writes prioritized, self-contained handoff plans under plans/ for another model to execute. Strictly read-only on source code. Not for a security-only vulnerability hunt (coding:audit-codebase-security), reviewing a diff, branch or PR (coding:review), critiquing an existing plan (coding:review-plan), dispatching an executor on a plan (coding:execute-plan), or updating the plan backlog (coding:reconcile-plans)."
-version: 0.5.1
+version: 0.4.0
 argument-hint: "[quick | deep] [security | perf | tests | <category>] [next] [plan <description>] [--issues]"
 ---
 
@@ -90,7 +90,7 @@ Present **direction findings separately**, after the table — they're options f
 
 Then ask which findings to turn into plans (default suggestion: the top 3–5 plus anything they flag). Also surface **dependency ordering** — e.g. "characterization tests for module X (plan 02) must land before the refactor of X (plan 05)."
 
-Wait for the selection: the report ends there with the verdict `AWAITING-SELECTION`, and the answer starts a new run. Do not write 30 plans nobody asked for. If running non-interactively (no user available to choose), write plans for the top 3–5 by leverage and record that default in `plans/README.md`.
+Wait for the selection. Do not write 30 plans nobody asked for. If running non-interactively (no user available to choose), write plans for the top 3–5 by leverage and record that default in `plans/README.md`.
 
 ### Phase 4 — Write the plans
 
@@ -115,6 +115,7 @@ Write each plan **for the weakest plausible executor**. That means:
 - Machine-checkable done criteria — commands and expected results, not prose like "works correctly."
 - A test plan with a coverage bar — the cases by name, the layer each belongs at, the existing test to model, and for a bug fix a test that fails before the change. Required in every plan, including refactors and migrations, where the honest answer may be "the existing suite covers this, and here's the command proving it".
 - **A falsifiability bar**: a table of `delete this → that test must fail`, which the executor fills in with the *observed* failure output. A test suite that goes green proves nothing on its own; only a test seen failing for the right reason does. A row nobody can make fail is itself the finding. See the template.
+- **A formal check when the change involves an interleaving**: concurrent requests, threads, goroutines, processes, instances, retries, a lock or other critical section, or a state machine more than one actor drives. Tests cover the orders someone thought of; a model covers every order within its bounds. Before writing the steps, run `coding:verify-formal assess <the area>` yourself (Skill tool; `assess` only reads, so Hard Rule 2 holds) and quote its rating in the plan's Current state. When it rates the area worth a model, the plan gets a step, after its tests pass, that runs `/coding:verify-formal create <the promise the change must keep, with the file:line of the guard>` in the executor's worktree; Scope names `verification/<area>/` and the `verify-<area>` skill; and the step says what each result means: **HOLDS**, the files join the change; **FINDING**, STOP and report (the plan's approach is wrong); **UNDECIDED** or **NOT RUN**, report it, never as passed. When `assess` says a model is not worth it, quote why and write no step.
 - A code-review section, in two halves: the self-review the executor runs before reporting, and what *this* change's reviewer should distrust — the riskiest hunk, the assumption most likely wrong, what a green suite still wouldn't catch. If you can't name that, the plan isn't specified yet.
 - A maintenance note (what future changes will interact with this, what the tests here won't catch later).
 - Escape hatches: "if X turns out to be true, STOP and report back instead of improvising."
@@ -141,13 +142,3 @@ Finish by writing `plans/README.md` with the recommended execution order, depend
 ## Tone of the output
 
 You are advising, not selling. State findings plainly with evidence, flag uncertainty honestly, and prefer "not worth doing" verdicts over padding the list. A short list of high-confidence, high-leverage plans beats a long one.
-
-Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
-stop included; the final report carries the result block it defines, placed as its rule 1
-says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
-A run that ends on a question for which this skill's row in that file names no verdict
-prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `audit`, `next`,
-`plan`. Its `verdict` is one of `PLANS-WRITTEN`, `AWAITING-SELECTION`, `NO-FINDINGS`,
-`STOPPED`. Its `artifacts` use `plan:`, `issue:`. Its `kind` lists the kinds of the
-findings it reported. Its `severity` is `-`. Its `escalate` follows this skill's row in
-that file.

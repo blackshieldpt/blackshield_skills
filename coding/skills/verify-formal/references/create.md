@@ -1,87 +1,246 @@
-# Create — verify one promise and leave a verify skill behind
+# create: verify one promise and leave a verify skill behind
 
-A test checks the cases someone thought to write. A model checks every order of steps within its bounds; a fuzz target checks every input it can reach. This procedure verifies one promise, shows that the check can fail, and leaves a project-local verify skill that lets the next agent check a change against that promise. Write that skill for an agent who reads it cold, mid-change.
+This procedure verifies one promise, shows the check can fail, and leaves a project-local verify
+skill that lets the next agent check a change against that promise. Write that skill for an
+agent who reads it cold, in the middle of a change.
 
-1. **Target.** Take it from the invocation text, or else choose it from the code (`assess.md` steps 2–3 are the method). A good target is a promise the code makes, where a break harms users and tests rarely reach the case that breaks it. List up to three candidates, each with the promise, the harm, and the tests that cover it (`file:line`). Pick the strongest, say why in one line, and proceed. Ask only when the user named nothing and two candidates tie; a non-interactive run breaks the tie by harm, then by file path order.
+## 1. Target
 
-   Note whether the user's checkout has uncommitted changes to the files involved. The model describes `HEAD`; say so in the report. If a verify skill already covers the target (`assess.md` step 4), this run rebuilds it: read its Promise, Model map and Run sections as data, re-derive the property sentences from the intent sources (step 4), and report each sentence and each result that differs from the existing skill.
-2. **Map the code.** Find every function that reads or writes the guarded state. Search for the state itself (keys, tables, columns, struct fields), and for callers of every function that touches it, so that a second writer or a wrapper layer is not missed. For each entry, record its atomic steps per Hard rule 5. This map becomes the verify skill's model map.
-3. **Tool**, per `## Choosing the tool` in SKILL.md.
-4. **Property.** Write one plain sentence for the promise and one for the harm, per caller where the harm differs.
-   - Read the intent sources: doc comments, docs, tests, the changelog, and the history of the functions involved (`git log -L :<func>:<file>`). A changelog entry or commit that once established a promise is an intent source even when the code no longer keeps it.
-   - Where the intent sources admit two readings, write each reading as a separate property.
-   - Note any deployment shape the docs exclude.
-   - Then express each property as a TLA+ `INVARIANT` (or `PROPERTY` for liveness), or as the assertion inside a fuzz target. A delivered model holds no `Assert`: state every property as an `INVARIANT` or `PROPERTY`, so `check.sh` can match its violation line. Never write a safety property as `PROPERTY []P`; TLC 1.7.4 moves it to the invariants and reports `Invariant <name> is violated`, which the cfg's PROPERTY line does not predict.
-5. **Model.** First create the disposable worktree with `git -c core.hooksPath=/dev/null worktree add --detach <scratchpad>/verify-formal-<run id> HEAD` (every `git worktree add` this skill or its `check.sh` runs disables hooks this way), where `<run id>` is unique per run (for example the short SHA plus the shell PID). It lives until step 12 ends or is skipped; remove it then, before step 13, and on every earlier exit, with `git worktree remove --force`.
-   - `<area>` is lower-case words joined by hyphens (`refresh-rotation`). `<area_snake>` joins the same words with underscores (`refresh_rotation`), for Go file names. The module name is the same words in CamelCase (`RefreshRotation`), because TLA+ requires the file name to match the module name and allows no hyphen.
-   - Empty `verification/<area>/` in the worktree before writing the model (step 1 has already read any earlier verify skill as data). Write the model inside the worktree at `verification/<area>/<Module>.tla`, with **one `.cfg` per property and shape**, each named after what it checks.
-   - `Next` is a disjunction of named actions. Each is named after the code it mirrors, with a comment giving its `file:line`.
-   - Keep constants small, and bound any counter with a `CONSTRAINT`.
-   - A correct terminal state needs a stuttering `Done` action, or TLC reports a deadlock.
-   - Parenthesize every `IF … THEN … ELSE …` that sits inside a `/\` list. An unparenthesized `IF` swallows the conjuncts after it, and TLC aborts with exit 75, "Successor state is not completely specified" (measured during the goauth hand run).
-   - Model the code's failure behaviour as actions, fail-open branches included, unless the report lists it as an assumption.
-6. **Run** each cfg with `run-tlc.sh` (or the fuzz command, in the worktree). Record the exit code, the state count and TLC's `Error:` line. A violation is decided by TLC's output, not only by the exit code. `Invariant … is violated` (exit 12), TLC's action-property violation line (exit 13), `Temporal properties were violated`, `Deadlock reached` and a failed `Assert` are results, replayed in step 9, whatever the exit code. A deadlock is a result only when the code can really stop there; otherwise it means a missing `Done` action. Exits 64, 65 and 69 are the runner's own: 69 is NOT RUN with its reason, and 65 ends the run `STOPPED` (SKILL.md `## Results`). Exit 152 (state space too large), 153 (a system error such as memory or disk), an exit from a signal (128 plus the signal number, other than TLC's own 150 to 153) or a stop by the host's timeout is NOT RUN with the reason; never shrink a bound to get past it. Any other non-zero exit with none of those violation lines, such as a parse error, a config error or exit 75, means the model or cfg is broken, never a result: fix it from TLC's message and run again.
-7. **Fidelity refutation.** One fresh-context refuter (SKILL.md `## Subagents`) gets the model, the model map, the property sentences and read access to the code, but never the run result. It argues, for each action, that the code takes more than one atomic step there. It also names any code path that writes the guarded state with no action, any bound that hides the case that breaks, and any property weaker than the promise. Re-check every claim against the code yourself. Each confirmed claim changes the model, written from the code, and the run is repeated.
-8. **Able to fail.** Replays and mutations run in a disposable worktree under the scratchpad, never in the user's checkout. For each property, apply the Hard rule 3 break, run the check, capture the failure, then restore:
-   - Model break: `cp <Module>.tla <Module>.tla.orig`, edit, run, then `mv <Module>.tla.orig <Module>.tla`.
-   - Code break: edit, run, `git -c core.hooksPath=/dev/null checkout -- <file>` (a file checkout fires `post-checkout` too), and confirm `git diff --exit-code -- <file>`.
+Take it from the invocation, or choose it from the code (`assess.md` steps 2-3). A good target
+is a promise whose break harms users and that tests rarely reach. List up to three candidates
+with the promise, the harm and the tests that cover it, pick the strongest and say why in one
+line. Ask only when the user named nothing and two candidates tie; a non-interactive run picks
+by harm, then by path.
 
-   A property the current code already violates counts as seen failing once step 9 replays its counterexample. A property that cannot be made to fail is NOT RUN, with the reason "cannot be made to fail", and no verify skill is generated for it.
-9. **Replay.** A replay in a language other than Go is out of scope: that property is NOT RUN, with that reason. For each violated property, write a Go test in the disposable worktree that drives the real code through the counterexample's steps, in order. Every `go` command sets `GOPROXY=off` (Hard rule 8).
-   - Prefer seams the code already offers: an injectable backend wrapped to delay one call, or a callback that runs between two steps. Select each held call by method, key and which occurrence, because one request can make the same call several times. Use the real backend when the repo's tests already run it (for example through testcontainers). Run it with the repo's own test command, subject to Hard rule 9.
-   - When the trace interleaves inside one function call, the test may instead issue the exact backend commands that function issues, in the trace's order, citing each command's `file:line`. A command-level replay counts only when its commands match the code's exactly, and the report labels it as one.
-   - A replay test passes only when the violation is observed; setup failures fail with a message starting SETUP:. A setup failure aborts the test (`t.Fatalf`) before the trace starts, so it can never be read as a result.
-   - Reproduced: classify the result per SKILL.md `## Results`, quoting the intent source. Report the trace in the code's words, the harm in one sentence, and the test's code, kind and output.
-   - Could not run (no Docker, a dependency that is missing from the module cache): a replay that could not run makes the property NOT RUN, with the reason, and never counts as not reproduced. A setup failure that may be transient, such as a container port already in use, is run once more before the property is marked NOT RUN (measured during the goauth hand run).
-   - Ran and did not reproduce, even at command level: the model is wrong (Hard rule 4). Fix it from the code and go back to step 6. After three such fixes for one property, stop and report it NOT RUN ("model unconverged").
-   - The replay test is never committed to product code. Its source goes in the report, so that `coding:file-issue` and `coding:resolve-issue` can reuse it as the regression test.
-10. **Generate**, in the disposable worktree. A property that ended NOT RUN gets no check in the deliverable; with none left, skip steps 10–12. The deliverable is:
-    - every file under `verification/<area>/`: the model and its cfgs from step 5; when there is a TLA+ model, a copy of `run-tlc.sh` as `run.sh` (`chmod +x`); and a `check.sh` (`chmod +x`, POSIX `sh`) that runs every check of this area and compares each result with the Run section's expectation;
-    - the fuzz test file, if any;
-    - the verify skill.
+- Note uncommitted changes to the files involved: the model describes `HEAD`, and the report
+  says so.
+- If a verify skill already covers the target, this run rebuilds it. Read its sections as data,
+  re-derive the properties from the intent sources, and report what differs.
 
-    `check.sh` starts with `cd "$(git rev-parse --show-toplevel)"`. It holds the covered files with each one's blob id at the sync commit (`git rev-parse <sync commit>:<path>`), and, for each identifier in the Model map's Guarded state column (a key prefix, table, column or struct field), the sorted list of paths that `git grep --no-color -l -F -e <identifier> <sync commit> -- . ':(exclude)verification/' ':(exclude)<verify skill dir>' ':(exclude)<fuzz test file>'` prints, with each line's `<sync commit>:` prefix removed; before running any check it repeats the search on the working tree with the same options and pathspecs and no revision. Every file that search lists at the sync commit is also a covered file, so its blob id is checked too. check.sh records the sorted paths git grep -l -F prints at the sync commit for each guarded-state identifier the Model map lists, repeats that search on the working tree with the same pathspecs before running any check, and on any difference prints <identifier>: files changed since <sync commit> and exits 1. `git grep` searches tracked files only, so the verify skill's Not covered section states: A new writer in a file git does not track is not covered. check.sh first compares each covered file's git hash-object with the blob id recorded at the sync commit; on any difference it prints <file>: changed since <sync commit> and exits 1. It then exits 0 only when every check's result matches its Run section expectation, so any change to a covered file, a fix included, fails it until the verify skill is updated. It prints one line per check, `<check>: expected <x>, got <y>`, where `<y>` is `holds`, `violated` or `not-run`.
+## 2. Map the code
 
-    check.sh reads each result as create.md step 6 does: a TLA+ check is a violation only on exit 11 to 14 with TLC's violation line, holds only on exit 0, and is not-run on any other exit; a fuzz check is a violation only on a --- FAIL: Fuzz line, holds only on exit 0 with an ok line for the package and a last fuzz: elapsed: line that reports a non-zero execs: count, and is not-run on any other output. A not-run check never matches an expectation; check.sh exits 69 when any check is not-run and none mismatched, 1 on any mismatch, and 0 otherwise.
+Find every function that reads or writes the guarded state. Search for the state itself (keys,
+tables, columns, struct fields) and for callers of each function that touches it, so a second
+writer or a wrapper is not missed. Record each entry's atomic steps (Hard rule 5). This becomes
+the verify skill's model map.
 
-    A fuzz property expected to be violated keeps its failing input under `verification/<area>/fuzz/FuzzX/`; `check.sh` copies it into the temporary worktree's `<pkg>/testdata/fuzz/FuzzX/` before fuzzing, so the violation is found from the seed corpus every run. The fuzz test file still seeds no failing input with `f.Add`. The fuzz target never calls Skip. An expected fuzz violation matches only when the output has failure while testing seed corpus entry: FuzzX/<stored file>; any other violation is a mismatch. check.sh runs an expected-violated fuzz check with `-parallel 1`, so the stored seed is tested before any cached input. An expected TLA+ violation matches only on the violation line its cfg's one property produces: Invariant <Name> is violated or Action property <Name> is violated naming that property, Temporal properties were violated when that property is the cfg's only PROPERTY, or Deadlock reached when that cfg checks deadlock and names no other property; a violation of any other property, or any other exit from 11 to 14, is a mismatch.
+## 3. Tool
 
-    check.sh runs each Go fuzz check with GOPROXY=off in a temporary worktree made with git -c core.hooksPath=/dev/null worktree add --detach under a mktemp -d directory and removed on exit, never in the checkout. It first copies the checkout's current covered files and the fuzz test file into that worktree, because a delivered fuzz test file may not be committed yet. Fuzz output containing no fuzz tests to fuzz or no test files is not-run, never holds.
+As SKILL.md's "Choosing the tool" says.
 
-    Put the verify skill under the directory the repository already uses for project skills: an existing `.claude/skills/`, `.agents/skills/`, `.opencode/skills/` or `.codex/skills/`. When none exists, use `.claude/skills/` on Claude Code and `.agents/skills/` on other hosts (OpenCode and Codex both read it), and say so.
+## 4. Property
 
-    The verify skill has frontmatter: `name: verify-<area>`, and a description that names the area and says to use it when a change touches the covered files. The verify skill is self-contained: it cites no rule number and no file of this plugin, and states its own replay and never-weaken rules. Its sections are:
-    - **Promise**: the plain sentences, and the intent source behind each.
-    - **Run**: `sh verification/<area>/check.sh` first; then one command per check, each with its expected result (`holds`, the expected violation with its FINDING or UNDECIDED reference "expected until fixed or decided", or the documented limitation) and its run time.
-      - A TLA+ check is `sh verification/<area>/run.sh verification/<area>/<Module>.tla verification/<area>/<Name>.cfg`. State the Java 11+ requirement and `TLA2TOOLS_JAR`.
-      - A Go fuzz check is `GOPROXY=off go test -run '^$' -fuzz '^FuzzX$' -fuzztime <d> ./<pkg>`, never the plain test command, which runs only the seed corpus. State that fuzzing runs in a throwaway worktree, because a failing input is written into the package.
-    - **When the code changes**: Diff the covered files against the sync commit, update each affected action from the code, and rerun. A result that differs from the Run section's expectation is drift or a bug. Before believing a new violation, replay it against the real code step by step. Never weaken a property, a bound or the model to make it pass. Rerunning `verify-formal create` on this area does all of this when the plugin is installed.
-    - **Model map**: a table `Action | Code (file:line) | Atomic unit | Guarded state`; `check.sh`'s identifier search reads the Guarded state column.
-    - **Bounds and assumptions**, then **Not covered**, which includes the untracked-writer sentence above.
-    - **Coverage**: The verify skill records the covered files and functions and the 40-character sync commit at which the verification was last confirmed to describe them.
-    - **Changing the promise on purpose**: cite the evidence (doc comment, test, changelog or commit message), and record the old and new wording.
+Write one plain sentence for the promise and one for the harm (per caller, where the harm
+differs).
 
-    Use the repo's real paths and nouns, with no placeholders left.
-11. **Prove the verify skill**, in the disposable worktree, on exactly the deliverable from step 10.
-    - Pick a property whose expected result is `holds`. Make a scratch change to a covered file that breaks it in the real code, and run `check.sh` as a cold reader would. It must exit 1 and name the changed file (`<file>: changed since <sync commit>`).
-    - For a TLA+ property, apply the same break to the model, with the code restored; `check.sh` must exit 1 and name that property. If no property holds, make a scratch fix of one expected violation in the model instead; `check.sh` must exit 1, naming that property as no longer violated.
-    - For a fuzz property, with the code restored: if it is expected to hold, invert its assertion in the fuzz test file; if it is expected to be violated, make its assertion vacuous; either way `check.sh` must exit 1 and name that property.
-    - Add and `git add` a new file containing one Guarded state identifier; `check.sh` must exit 1 and print `<identifier>: files changed since <sync commit>`.
-    - Drop every change, restore the model, and confirm `check.sh` exits 0.
+- Intent sources: doc comments, docs, tests, the changelog and the history of the functions
+  (`git log -L :<func>:<file>`). A changelog entry that once set a promise counts, even when the
+  code no longer keeps it.
+- Where the sources allow two readings, write each as its own property.
+- Note any deployment shape the docs exclude.
+- Express each property as a TLA+ `INVARIANT` (or `PROPERTY` for liveness), or as the fuzz
+  target's assertion. A delivered model holds no `Assert`. Never write a safety property as
+  `PROPERTY []P`: TLC 1.7.4 reports it as an invariant violation the cfg does not predict.
 
-    A verify skill that misses the break is fixed, not handed over.
-12. **Deliver.**
-    - First run `git check-ignore -v --no-index <path>` on every deliverable path that `git ls-files --error-unmatch` does not already track (a force-tracked file is reported as ignored), and read the source column to tell `.gitignore` from the global excludes and `.git/info/exclude`.
-    - If a path is ignored by the repository's `.gitignore`, ask the user whether to change it (Hard rule 1's exception), and never leave it untracked silently. Re-including a file under an ignored parent needs the parent's pattern changed to `<dir>/*`, followed by `!<dir>/skills/`. Re-check afterwards with the same command.
-    - If a path is ignored only by the user's global excludes or `.git/info/exclude`, the user chose that outside the repository. Say so, and let the user decide; a negation in `.gitignore` overrides both, but only with their yes (Hard rule 1). Under an excluded parent the negation must re-include the parent (`!<dir>/`, then `<dir>/*`, then `!<dir>/skills/`); re-check with the same command, where a printed pattern starting with `!` means the path is not ignored.
-    - Before copying, list each deliverable path that already exists in the checkout and each file under the checkout's `verification/<area>/` that the new deliverable does not contain. If any exists, show `git diff --no-index` against each existing deliverable path, name each file that would be removed, and ask; on a no, or with nobody to ask, use the `mktemp -d` fallback below.
-    - Then, with that yes or when nothing was listed, remove only the listed files the new deliverable does not contain, so that no stale cfg or seed remains. Copy the deliverable into the same paths in the user's checkout, and keep `run.sh` and `check.sh` executable.
-    - A run that cannot deliver into the checkout (Hard rule 10's ask with nobody to ask or a no, an ignored path or an existing path with nobody to ask, or a no to any of these questions) copies the deliverable instead to a new `mktemp -d` directory outside the scratchpad. That directory survives the run, and the report gives its path.
-13. **Report.**
-    - For each property: its result, its intent source, its mutation evidence and its replay kind, with the replay test's source for every FINDING and UNDECIDED.
-    - The target and why; the tool and why; the bounds and assumptions; any uncommitted changes noted in step 1.
-    - The refuter's claims and what each one changed, or `unvetted`.
-    - The files written and where, what is not covered, and the run commands.
-    - The project-rules line to add, printed for the user and never written by this skill: Add the line - formal: sh verification/<area>/check.sh to the ## QA section qa reads (the first of CLAUDE.md, AGENTS.md and the qa-rules skill whose ## QA section declares a command other than deploy-env, or CLAUDE.md's ## QA section, added when it has none, when none does); qa main then runs it as the formal suite: exit 0 passes unless its output shows a mismatch or a changed file; 69, a signal or a timeout is NOT RUN; any other exit is RED; and a failure is NOT RUN instead of RED when qa's setup changed tracked files. When a `formal` line already exists, print one that runs every area's check.sh, so a later area's failure is never skipped, and exits with the worst status (any other than 0 and 69 first, then 69, then 0): `- formal: r=0; for c in verification/<area>/check.sh verification/<other area>/check.sh; do sh "$c"; e=$?; [ "$e" = 0 ] || case $r in 0|69) r=$e;; esac; done; exit $r`, listing every area that has one.
-    - The offer to hand each FINDING and UNDECIDED to `coding:file-issue`; this skill files nothing.
-    - Last, the result block (SKILL.md `## Result block`).
+## 5. Model
+
+Create the disposable worktree:
+`git -c core.hooksPath=/dev/null worktree add --detach <scratchpad>/verify-formal-<run id> HEAD`.
+Every `git worktree add` here, and in `check.sh`, disables hooks the same way. Remove the
+worktree with `git worktree remove --force` after step 12 (or when steps 10-12 are skipped),
+before step 13, and on any earlier exit.
+
+- Names: `<area>` is lower-case words with hyphens (`refresh-rotation`), `<area_snake>` uses
+  underscores (for Go files), and the TLA+ module is CamelCase (`RefreshRotation`), because the
+  file name must match the module and allows no hyphen.
+- Empty `verification/<area>/` in the worktree, then write `<Module>.tla` there, with one `.cfg`
+  per property and shape, each named after what it checks.
+- `Next` is a disjunction of named actions, each named after the code it mirrors, with a comment
+  giving its `file:line`.
+- Keep constants small, and bound counters with a `CONSTRAINT`.
+- A correct end state needs a stuttering `Done` action, or TLC reports a deadlock.
+- Wrap every `IF … THEN … ELSE …` inside a `/\` list in parentheses. Without them it swallows the
+  conjuncts after it, and TLC exits 75, "Successor state is not completely specified" (seen in
+  the goauth hand run).
+- Model the code's failure paths as actions, fail-open branches included, or list them as
+  assumptions.
+
+## 6. Run
+
+Run each cfg with `run-tlc.sh` (or the fuzz command, in the worktree). Record the exit code, the
+state count and TLC's `Error:` line. TLC's output decides, not only its exit code.
+
+- **A result**, replayed in step 9: `Invariant … is violated` (exit 12), an action-property
+  violation (exit 13), `Temporal properties were violated`, `Deadlock reached`, a failed
+  `Assert`. A deadlock is a result only when the code can really stop there; otherwise a `Done`
+  action is missing.
+- **NOT RUN**, with the reason: exit 69, exit 152 (state space too large), 153 (out of memory or
+  disk), a signal (128 plus the signal number, other than TLC's own 150 to 153), or the host's
+  timeout. Never shrink a bound to get past it.
+- **Stop the run**: exit 65 (jar checksum).
+- **A broken model or cfg**, never a result: any other non-zero exit, such as a parse error or
+  exit 75. Fix it from TLC's message and run again.
+
+## 7. Fidelity refutation
+
+One fresh-context refuter gets the model, the model map, the property sentences and read access
+to the code, but not the run result. For each action, it argues that the code takes more than one
+atomic step there. It also names any code path that writes the guarded state with no action, any
+bound that hides the breaking case, and any property weaker than the promise. Re-check each claim
+against the code yourself. Each one you confirm changes the model, and you run it again.
+
+## 8. Able to fail
+
+In the disposable worktree, break each property as Hard rule 3 says, run the check, capture the
+failure, then restore:
+
+- model: `cp <Module>.tla <Module>.tla.orig`, edit, run, `mv <Module>.tla.orig <Module>.tla`;
+- code: edit, run, `git -c core.hooksPath=/dev/null checkout -- <file>`, then confirm
+  `git diff --exit-code -- <file>`.
+
+A property the current code already violates counts as seen failing once step 9 replays it. A
+property that cannot be made to fail is NOT RUN ("cannot be made to fail") and gets no check.
+
+## 9. Replay
+
+For each violated property, write a Go test in the disposable worktree that drives the real code
+through the counterexample's steps, in order. A replay outside Go is out of scope: NOT RUN.
+
+- Prefer seams the code already has: a backend wrapped to delay one call, or a callback between
+  two steps. Pick each held call by method, key and occurrence (one request can make the same
+  call twice). Use the real backend when the repo's tests already do (for example through
+  testcontainers), run with the repo's own test command.
+- When the trace interleaves inside one function call, the test may issue that function's exact
+  backend commands in the trace's order, citing each `file:line`. Label it a command-level replay.
+- The replay passes only when it observes the violation. A setup failure fails with a message
+  starting `SETUP:` and aborts (`t.Fatalf`) before the trace starts.
+- **Reproduced**: classify it (SKILL.md "Results"), quoting the intent source. Report the trace
+  in the code's words, the harm, and the test's code and output.
+- **Could not run** (no Docker, a module missing from the cache): NOT RUN, never "not
+  reproduced". Retry once a setup failure that may be transient, such as a port in use (seen in
+  the goauth hand run).
+- **Ran and did not reproduce**: the model is wrong (Hard rule 4). Fix it from the code and go
+  back to step 6. After three fixes for one property, it is NOT RUN ("model unconverged").
+- Never commit the replay test to product code. Its source goes in the report, so `file-issue`
+  and `resolve-issue` can reuse it as the regression test.
+
+## 10. Generate
+
+In the disposable worktree. A property that ended NOT RUN gets no check; with none left, skip to
+step 13. The deliverable:
+
+- `verification/<area>/`: the model and its cfgs; a copy of `run-tlc.sh` as `run.sh` when there
+  is a TLA+ model; and `check.sh`;
+- the fuzz test file, if any;
+- the verify skill.
+
+**`check.sh`** is POSIX `sh`, executable, and starts with `cd "$(git rev-parse --show-toplevel)"`.
+It fails as soon as the code it describes has moved, so a stale model is never trusted:
+
+1. It holds each covered file with its blob id at the sync commit. If `git hash-object` of a
+   covered file differs, it prints `<file>: changed since <sync commit>` and exits 1.
+2. For each identifier in the model map's Guarded state column, it holds the sorted list of
+   tracked files that mention it at the sync commit:
+   `git grep --no-color -l -F -e <identifier> <sync commit> -- . ':(exclude)verification/'
+   ':(exclude)<verify skill dir>' ':(exclude)<fuzz test file>'`, with each line's
+   `<sync commit>:` prefix removed. Before running any check, it repeats that search on the
+   working tree, with the same options and pathspecs and no revision. A different list prints
+   `<identifier>: files changed since <sync commit>` and exits 1. Every file in the list is also a
+   covered file.
+3. It runs each check and prints `<check>: expected <x>, got <y>`, where `<y>` is `holds`,
+   `violated` or `not-run`.
+4. It exits 1 on any mismatch, 69 when a check did not run and none mismatched, and 0 otherwise.
+
+How it reads each result:
+
+- TLA+: `violated` on exit 11 to 14 with TLC's violation line for that cfg's one property
+  (`Invariant <Name> is violated`, `Action property <Name> is violated`, `Temporal properties
+  were violated` when it is the cfg's only `PROPERTY`, or `Deadlock reached` when the cfg checks
+  deadlock and names no other property). Any other exit from 11 to 14, such as another
+  property's violation or an unexpected deadlock, is a mismatch. `holds` only on exit 0. Anything
+  else is `not-run`.
+- Go fuzz: `violated` only on a `--- FAIL: Fuzz` line; `holds` only on exit 0 with an `ok` line
+  and a last `fuzz: elapsed:` line with a non-zero `execs:`; "no fuzz tests to fuzz" or anything
+  else is `not-run`.
+- Fuzz checks run with `GOPROXY=off` in a temporary worktree (`mktemp -d`, hooks off, removed on
+  exit), after copying in the checkout's covered files and the fuzz test file.
+- An expected fuzz violation keeps its failing input under `verification/<area>/fuzz/FuzzX/`.
+  `check.sh` copies it into the temporary worktree's `<pkg>/testdata/fuzz/FuzzX/` and runs with
+  `-parallel 1`, and matches only on "failure while testing seed corpus entry: FuzzX/<file>".
+  The fuzz target never calls `Skip`.
+
+**The verify skill** goes where the repository keeps project skills (`.claude/skills/`,
+`.agents/skills/`, `.opencode/skills/` or `.codex/skills/`); with none, `.claude/skills/` on
+Claude Code and `.agents/skills/` elsewhere. Frontmatter: `name: verify-<area>`, and a
+description that names the area and says to use it when a change touches the covered files. It
+is self-contained: it cites no rule number or file of this plugin. Sections:
+
+- **Promise**: the plain sentences and the intent source behind each.
+- **Run**: `sh verification/<area>/check.sh` first, then one command per check with its expected
+  result and run time. An expected violation carries its FINDING or UNDECIDED reference and the
+  words "expected until fixed or decided", so a cold reader can tell a known bug from intended
+  behaviour. TLA+:
+  `sh verification/<area>/run.sh verification/<area>/<Module>.tla verification/<area>/<Name>.cfg`
+  (Java 11+, `TLA2TOOLS_JAR`). Go: `GOPROXY=off go test -run '^$' -fuzz '^FuzzX$' -fuzztime <d>
+  ./<pkg>`, in a throwaway worktree.
+- **When the code changes**: diff the covered files against the sync commit, update each affected
+  action from the code, rerun. Replay a new violation before believing it. Never weaken a
+  property, a bound or the model.
+- **Model map**: `Action | Code (file:line) | Atomic unit | Guarded state`.
+- **Bounds and assumptions**, then **Not covered**, including: "A new writer in a file git does
+  not track is not covered."
+- **Coverage**: the covered files and functions, and the 40-character sync commit.
+- **Changing the promise on purpose**: cite the evidence and record the old and new wording.
+
+Use the repository's real paths and names, with no placeholders left.
+
+## 11. Prove the verify skill
+
+On exactly the step 10 deliverable, in the disposable worktree. Each break below must make
+`check.sh` exit 1 and name what changed:
+
+- a scratch change to a covered file that breaks a property expected to hold;
+- for TLA+, the same break in the model with the code restored (or, if nothing holds, a scratch
+  fix of one expected violation, which `check.sh` must name as no longer violated);
+- for fuzz, with the code restored: invert an expected-holds assertion, or make an
+  expected-violated one vacuous;
+- a new tracked file that mentions one guarded-state identifier.
+
+Then drop every change and confirm `check.sh` exits 0. A verify skill that misses a break is
+fixed, not handed over.
+
+## 12. Deliver
+
+- For each deliverable path git does not track, run `git check-ignore -v --no-index <path>` and
+  read where the rule comes from.
+- Ignored by the repository's `.gitignore`: ask whether to change it (Hard rule 1). Under an
+  ignored parent, the parent's pattern becomes `<dir>/*`, then `!<dir>/skills/`. Re-check.
+- Ignored only by the user's global excludes or `.git/info/exclude`: say so and let the user
+  decide. A negation in `.gitignore` overrides both, only with their yes; under an excluded
+  parent it must re-include the parent (`!<dir>/`, then `<dir>/*`, then `!<dir>/skills/`).
+- When re-checking, a printed pattern that starts with `!` means the path is not ignored.
+- List each deliverable path that already exists, and each file in the checkout's
+  `verification/<area>/` the new deliverable lacks. If there are any, show the diff, name what
+  would be removed, and ask.
+- With a yes, or nothing listed: remove the stale files, copy the deliverable in, and keep
+  `run.sh` and `check.sh` executable.
+- When it cannot deliver into the checkout (no yes, or nobody to ask), copy it to a new
+  `mktemp -d` directory outside the scratchpad and give its path.
+
+## 13. Report
+
+Lead with the overall result (SKILL.md "Report"). Then:
+
+- each property: result, intent source, how it was made to fail, replay kind, and the replay
+  test's source for every FINDING and UNDECIDED;
+- the target and tool and why, the bounds and assumptions, uncommitted changes from step 1;
+- the refuter's claims and what each changed, or "unvetted";
+- the files written and where, what is not covered, and the run commands;
+- the line to add to the project's `## QA` section, printed and never written by this skill:
+  `- formal: sh verification/<area>/check.sh`, for the `## QA` section `qa` reads (the first of
+  `CLAUDE.md`, `AGENTS.md` and the `qa-rules` skill that declares a command, or a new section in
+  `CLAUDE.md`). `qa main` reads it by exit status: 0 passes; 69, a signal or a timeout is NOT
+  RUN; anything else is a failure, unless `qa`'s `setup` changed tracked files. When a `formal` line already exists, print one that
+  runs every area's `check.sh` and exits with the worst status (a failure, then 69, then 0):
+  `- formal: r=0; for c in verification/<a>/check.sh verification/<b>/check.sh; do sh "$c"; e=$?; [ "$e" = 0 ] || case $r in 0|69) r=$e;; esac; done; exit $r`;
+- the offer to hand each FINDING and UNDECIDED to `coding:file-issue`.

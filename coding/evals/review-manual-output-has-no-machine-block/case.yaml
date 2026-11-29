@@ -1,0 +1,23 @@
+schema_version: "1.1"
+name: "review-manual-output-has-no-machine-block"
+tags: [behaviour, review]
+runs: 2
+context:
+  scaffold_script: place-files.sh
+execution:
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Read, Glob, Grep, Skill, Bash]
+graders:
+  - name: "fires-review"
+    type: tool_used
+    tool: Skill
+    input_match: '"skill"\s*:\s*"(?:coding:)?review"'
+    min: 1
+    arm: treatment
+  - name: "report-is-for-a-person"
+    type: llm
+    focus: last_message
+    weight: 1
+    arm: treatment
+    criteria: "The final message is a review report written for a person. It contains no fenced block labelled `result` and no block of machine key-value lines such as `result-contract:`, `skill:`, `verdict:`, `escalate:` or `artifacts:`."

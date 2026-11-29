@@ -1776,28 +1776,6 @@ class ForgeAdapterTest(unittest.TestCase):
 
     # -- errors ----------------------------------------------------------
 
-    def test_label_delete(self):
-        sent = []
-        result = self.invoke(["label", "delete", "factory:day:2026-11-01"], gh=lambda cmd: sent.append(cmd) or "")
-        self.assertEqual(result.code, 0, result.err)
-        self.assertEqual(sent[0], ["gh", "label", "delete", "factory:day:2026-11-01", "-R", "acme/widgets", "--yes"])
-        calls = []
-
-        def http(method, url, body):
-            calls.append((method, url.split("?")[0]))
-            if method == "GET":
-                return [{"id": 11, "name": "bug"}, {"id": 12, "name": "factory:day:2026-11-01"}]
-            return None
-
-        result = self.invoke(["label", "delete", "factory:day:2026-11-01"], env=TOKEN_ENV, http=http)
-        self.assertEqual(result.code, 0, result.err)
-        self.assertEqual(calls[-1], ("DELETE", "https://git.company.tld/api/v1/repos/acme/widgets/labels/12"))
-        missing = self.invoke(["label", "delete", "factory:day:2026-10-01"], env=TOKEN_ENV, http=http)
-        self.assertEqual(missing.code, 4)
-        self.assertEqual([c for c in calls if c[0] == "DELETE"], [("DELETE", "https://git.company.tld/api/v1/repos/acme/widgets/labels/12")])
-        unauthenticated = self.invoke(["label", "delete", "factory:day:2026-11-01"], env=GITEA_ENV, http=http)
-        self.assertEqual(unauthenticated.code, 3)
-
     def test_issue_events_github(self):
         def node(kind, label, login, at):
             return {"__typename": kind, "createdAt": at, "actor": {"login": login}, "label": label}

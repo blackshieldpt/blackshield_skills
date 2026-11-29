@@ -599,5 +599,68 @@ class BranchSearchRunTest(unittest.TestCase):
                 self.assertFalse(name.startswith(("origin/", "up/", "remotes/")))
 
 
+VERIFY_FORMAL = REPO_ROOT / "coding" / "skills" / "verify-formal" / "SKILL.md"
+
+
+class FormalCheckTest(unittest.TestCase):
+    """A change whose plan names an interleaving gets a verify-formal model in phase 4,
+    and verify-formal accepts resolve-issue's run as consent for that branch."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.text = normalise(read(SKILL))
+        cls.phase3 = normalise(section(read(SKILL), "## 3. Claims", "## 4. Mutation"))
+        cls.phase4 = normalise(section(read(SKILL), "## 4. Mutation", "## When something fails"))
+        cls.formal = normalise(read(VERIFY_FORMAL))
+
+    def test_plan_names_the_formal_deliverable(self) -> None:
+        self.assertIn("When the concurrency line names an interleaving", self.phase3)
+        self.assertIn("`verification/<area>/` and the verify skill `verify-<area>`", self.phase3)
+
+    def test_phase_4_runs_verify_formal_create(self) -> None:
+        self.assertIn("**Formal check.**", self.phase4)
+        self.assertIn("`/coding:verify-formal create", self.phase4)
+        self.assertLess(self.phase4.index("**Formal check.**"),
+                        self.phase4.index("Complete the table"))
+
+    def test_each_result_has_its_consequence(self) -> None:
+        for phrase in (
+            "**HOLDS**: add the model, its bounds and `sh verification/<area>/check.sh` to the evidence table",
+            "**FINDING**: a counterexample replayed against the fixed code. The change is wrong",
+            "**UNDECIDED**: post it as an issue comment and in the PR's Verification section",
+            "NOT RUN is never reported as passed",
+            "run the formal check again before the next review round",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.phase4)
+
+    def test_subagent_rule_allows_the_fidelity_refuter(self) -> None:
+        self.assertIn("dispatches its own fidelity refuter, which this allows",
+                      subagents_paragraph(read(SKILL)))
+
+    def test_verify_formal_accepts_resolve_issue_consent(self) -> None:
+        for phrase in (
+            "When `coding:resolve-issue` runs this skill for the branch it is working on, "
+            "the user who named `resolve-issue` has said yes for that branch's `HEAD`",
+            "the same holds for a `coding:execute-plan` executor's worktree branch when the "
+            "plan's steps name this skill",
+            "So does an executor that `coding:execute-plan` dispatched on a plan whose steps "
+            "name this skill, for that executor's own worktree branch only.",
+            "A `coding:resolve-issue` run that calls this skill for its own branch counts as "
+            "the user naming it, for that branch's checkout only",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.formal)
+
+    def test_verify_formal_keeps_its_other_rules(self) -> None:
+        for phrase in (
+            "Never weaken a property, a bound or the model to make a check pass.",
+            "Install and fetch nothing without the user's yes in this session",
+            "With nobody to ask, write nothing there and mark those steps NOT RUN.",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.formal)
+
+
 if __name__ == "__main__":
     unittest.main()

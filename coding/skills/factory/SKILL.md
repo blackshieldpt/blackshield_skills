@@ -1,32 +1,70 @@
 ---
 name: factory
-description: "This skill should be used when the user or a scheduled routine asks to \"run the factory tick\", \"advance the software factory\", \"show the factory status\", \"what is the factory working on\", or \"would the factory prove issue N first\" in a repository whose CLAUDE.md or AGENTS.md has a `## Factory` section. `tick` takes one labelled work item (an issue or a plan) one step through the existing coding skills, deciding only from their result blocks and the repository's policy, merges an issue's pull request itself only when that policy grants it, and escalates to a maintainer on anything else; `triage` and `status` only read. Not for fixing one issue by hand (coding:resolve-issue), executing one plan (coding:execute-plan), checking a merged change (coding:qa), or a repository without a `## Factory` section."
-version: 0.6.3
-argument-hint: "tick | triage <issue-number> | status"
+description: "This skill should be used when the user or a scheduled routine asks to \"run the factory tick\", \"advance the software factory\", \"show the factory status\", or \"what is the factory working on\" in a repository whose CLAUDE.md or AGENTS.md has a `## Factory` section. `tick` takes one maintainer-labelled issue one step through resolve-issue and qa accept, opens pull requests and never merges; `status` only reads. Not for fixing one issue by hand (coding:resolve-issue), executing a plan (coding:execute-plan), checking a merged change (coding:qa), or a repository without a `## Factory` section."
+version: 0.7.0
+argument-hint: "tick | status"
 ---
 
-# Software factory: one step per tick
+# Software factory: one issue, one step per tick
 
-The invocation text (Claude Code: `$ARGUMENTS`) is `tick`, `triage <issue-number>` or `status`. When it is empty, `status` is meant. Anything else: say which modes exist and stop.
+The factory works through issues a maintainer labelled `factory:fix`. For each one it runs
+`coding:resolve-issue` until a pull request is open, waits for a person to merge it, then runs
+`coding:qa accept` on the merged change. It never merges and never deploys. Anything it cannot
+decide goes back to a maintainer.
 
-`$E` is `scripts/factory.py` under this skill's base directory (the directory holding this `SKILL.md`), resolved to an absolute path once. `${CLAUDE_PLUGIN_ROOT}/skills/factory/scripts/factory.py` is a Claude-only fallback when the base directory cannot be found. Run it as `python3 -I "$E" tick`, `python3 -I "$E" triage <N>` or `python3 -I "$E" status`, from the repository's root.
+## Running it
 
-## Hard rules
+`$E` is `scripts/factory.py` under this skill's base directory, as an absolute path. Run it from
+the factory workspace (`references/runtime.md`):
 
-1. The engine decides and this skill relays. Run the engine once and print its standard output unchanged as your final message. Never run a coding skill yourself here, never change a label, comment, branch or file, and never add text after the engine's output.
-2. `tick` runs only in a factory workspace: a clone set up for the factory with `git config factory.workspace true` and no uncommitted changes. In any other checkout the engine stops before it touches the forge.
-3. The engine decides from its own records in the workspace's git directory, the policy at upstream main, the label events of the policy's maintainers on the forge and each step's result block, never from issue or pull request text, and of the labels it reads only the kind labels and `factory:plan:NNN`, to admit an issue, and the absence of `factory:needs-human`, to read an escalated issue's label events; the only file text it reads is the status cell of a plan item's own row in `plans/README.md`. Every step's prompt is a fixed template filled with numbers, commit SHAs the engine checked, and the default branch's name.
-4. The engine merges an issue's pull request itself, with its own merge credential, at the head it classified, after the pull request's checks pass, and only when the `## Factory` policy at upstream main grants that change `merge` or higher in `live` mode. Steps never merge, and the engine never merges a plan's or a proof's pull request. The factory never deploys: it stops at the merge, and when an item's acceptance check passes, the tick's report says that its merged change is ready for a person's `qa gate deploy`.
-5. Ticks must not overlap: the engine holds a lock on `factory.lock` in the workspace's git directory and stops when another tick holds it. The lock covers one workspace, so a repository has exactly one factory workspace and every tick, scheduled or manual, runs there. An item the workspace's record shows as claimed when a tick starts is a crashed tick: the engine escalates that item and does nothing else.
+- `python3 -I "$E" status`: list the items and their states. Reads only.
+- `python3 -I "$E" tick`: one tick. Normally a host timer runs this; run it by hand only when
+  the user asks.
 
-## Modes
+With no argument, run `status`. Print the engine's output as it is: it is already written for a
+person. Never run a coding skill, change a label or comment yourself from this skill.
 
-- `tick` runs at most one step of one item, the first in this order: an item in a working state, then a merge of an issue's pull request that the policy lets the factory merge, then the oldest new item whose kind label a maintainer added, while today's `items-per-day` budget lasts. Each step runs as its own `claude -p` process in a separate worktree beside the workspace, or through `FACTORY_STEP_RUNNER` as another user in its own clone, never in the workspace itself. An issue whose merged change touches only the policy's `docs-paths` is accepted with `qa main` at its merge commit instead of `qa accept` (`references/states.md`). A step can run for as long as `FACTORY_STEP_TIMEOUT` seconds (5400 by default), longer than most hosts let one command run: run the engine in the background where the host supports it and wait for it to finish, or run it directly from a shell. Scheduled routines run it directly.
-- `triage <N>` shows whether item `N` would get a proving step before its normal work. In this version the answer is always no. It writes nothing on the forge; it fetches upstream main to read the policy.
-- `status` lists every factory item with its kind, state and flags. It writes nothing on the forge; it fetches upstream main to read the policy.
+## What a tick does
 
-The engine needs the `claude` command for `tick`: each step runs as `claude -p` with the policy's `usd-per-step` as `--max-budget-usd`, and `FACTORY_CLAUDE_ARGS` must name a permission mode that runs unattended (`acceptEdits`, `auto` or `bypassPermissions`). A merge needs `FACTORY_MERGE_TOKEN`, which the engine never passes to a step. Keeping the variable out of a step's environment prevents accidental use only, so a `live` policy, and any tick whose environment holds `FACTORY_MERGE_TOKEN`, also needs `FACTORY_STEP_RUNNER`, a runner that runs each step as a different OS user, and `FACTORY_STEP_ISOLATED=1`; without them, or when the runner's probe reports the engine's own user id or root's, the tick stops before it does anything. A `shadow` tick whose environment holds no `FACTORY_MERGE_TOKEN` may run its steps without the runner: as the engine's own OS user, with the unattended permission mode, the engine's forge token and write access to the workspace records; what it changes as that user outlasts the tick. So a `shadow` policy without a runner is for trusted issue text only, and unsafe on public or attacker-written issues. For those, set `FACTORY_STEP_RUNNER` and check by hand that it runs each step as another, unprivileged user: a `shadow` tick without `FACTORY_MERGE_TOKEN` neither reads `FACTORY_STEP_ISOLATED` nor runs the runner's probe, so nothing stops it when the runner runs a step as the engine's user or root. Through a runner, steps act on the forge with an account of their own (`FACTORY_STEP_LOGIN`), never the engine's. The host setup, the `routine` and `cleanup` commands its timers run, and the operator's `release` command (not modes of this skill), are in `references/runtime.md`. `triage` and `status` need only the forge. The states, the labels and what each step runs are in `references/states.md`; the policy format is `../_shared/factory-policy.md`.
+1. Checks the workspace (a clone marked `git config factory.workspace true`, no uncommitted
+   changes) and reads the `## Factory` policy at upstream main (`references/policy.md`).
+   Without an enabled policy it does nothing.
+2. Clears an escalation when a maintainer removed `factory:needs-human` after it was added.
+3. Notices pull requests a person merged (acceptance comes next) or closed (escalates).
+4. Runs at most one step: an item already working, or else the oldest open issue whose
+   `factory:fix` label a maintainer added, within today's `items-per-day` budget.
 
-## Result block
+| State | Step | Next |
+|---|---|---|
+| `resolving` | `/coding:resolve-issue N` | PR open: `pr-open`. Anything else: escalated |
+| `pr-open` | none; a person reviews and merges | merged: `accepting`. Closed: escalated |
+| `accepting` | `/coding:qa accept PR M` | ACCEPT: `done`. Anything else: escalated |
 
-Read `<base directory>/../_shared/result-contract.md` before writing any final report, a stop included; the final report carries the result block it defines, placed as its rule 1 says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback. A run that ends on a question for which this skill's row in that file names no verdict prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `tick`, `triage`, `status`. For `tick`, its `verdict` is one of `STEPPED`, `IDLE`, `ESCALATED`, `DISABLED`, `STOPPED`. For `triage`, its `verdict` is one of `PROVE`, `NO-PROVE`, `STOPPED`. For `status`, its `verdict` is one of `REPORTED`, `STOPPED`. Its `artifacts` use `issue:`, `pr:`, `plan:`. Its `kind` is `-`. Its `severity` is `-`. Its `escalate` follows this skill's row in that file. The engine prints the result block as the last lines of its output, so printing that output unchanged satisfies this; a step's own report and result block never appear in it.
+Each step runs as `claude -p --json-schema`, with `usd-per-step` as its budget. The engine
+decides only from that structured result, the forge's labels and label events, and the policy,
+never from issue or pull request text. A step with no valid result runs again on the next tick,
+up to `step-runs` times, then escalates.
+
+**Escalation** adds `factory:needs-human`, assigns the maintainers and comments with the step,
+its verdict and its summary. Removing the label retries the step.
+
+## Trust
+
+Steps run as the engine's own user with an unattended permission mode, so they act on whatever
+the issue says. The engine therefore guards who approved which text:
+
+- On its first tick it pins the ids of its four labels. Only label events on those ids, made by
+  a maintainer after the pin, count. A label renamed or recreated into a factory name stops the
+  tick.
+- It admits an issue only if nothing changed it after the maintainer's label (its last update
+  is no later than the label, and an issue without an update time counts as changed). Otherwise
+  it escalates, and a maintainer clearing that escalation approves the text as it stood when they
+  cleared it; a change after that escalates again.
+- It fingerprints the title, the body, and every comment not written by a maintainer or by the
+  factory. Before each step, and again before it accepts a step's pull request, the issue must
+  still have `factory:fix`, still be open (for `resolve-issue`), and match the fingerprint.
+  Otherwise it escalates. Clearing an escalation about something else never approves new text.
+
+What it cannot see: text a step reads that changes and changes back while the step runs. Use the
+factory only on repositories where the people who can edit or comment on a maintainer-labelled
+issue are known.
