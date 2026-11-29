@@ -673,6 +673,11 @@ class NestedReportTest(unittest.TestCase):
                       "not the end of this run.", phase6)
         self.assertIn("never return this skill's result after a review skill's report", phase6)
 
+    def test_the_adversarial_reviewer_runs_in_the_foreground(self) -> None:
+        phase6 = normalise(section(read(SKILL), "## 6. Adversarial review", "## 7. PR, then merge"))
+        self.assertIn("Run it in the foreground (Claude Code: never `run_in_background`) and wait "
+                      "for its result before anything else in this phase", phase6)
+
 
 if __name__ == "__main__":
     unittest.main()

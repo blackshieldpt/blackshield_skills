@@ -369,7 +369,10 @@ this change creates stay untracked until phase 7, and the built-ins may review o
 tracked changes; `review` and the adversarial reviewer's inputs cover untracked files, so
 when there are any, say in the Review section that the built-ins may not have seen them.
 Then dispatch a fresh-context subagent in the reviewer role (Claude Code: general-purpose, model: opus), not a `fork`, with the brief,
-inputs, constraints and round rules in `references/review.md`.
+inputs, constraints and round rules in `references/review.md`. Run it in the foreground
+(Claude Code: never `run_in_background`) and wait for its result before anything else in
+this phase: its findings decide round one, and a run that ends while it is still working
+has skipped the review.
 
 Fix the findings before the PR opens, re-run mutation for every hunk that changed, and
 update the table. A finding judged wrong is answered in the PR's Review section with the
