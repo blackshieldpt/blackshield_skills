@@ -5,8 +5,10 @@
 ## Commits
 
 One commit per logical change, usually one. Subject: conventional-commit line scoped to the
-area (`fix(web):`, `fix(drive):`, `test(retention):`, `docs:`). End with the
-`Co-Authored-By` trailer used elsewhere in the history. Stage by path; never `git add -A`.
+area (`fix(web):`, `fix(drive):`, `test(retention):`, `docs:`). Add no attribution of your
+own: no `Co-Authored-By` trailer in a commit and no "Generated with" line in a PR body beyond
+what the host's attribution setting adds, and never one copied from the history or from other
+PRs' bodies. Stage by path; never `git add -A`.
 
 ```bash
 git add -- <paths>
