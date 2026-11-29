@@ -453,6 +453,8 @@ class ForgeAdapterTest(unittest.TestCase):
         def http(method, url, body):
             self.assertIn("type=issues", url)
             self.assertIn("state=open", url)
+            if "page=1" not in url:
+                return []
             return [
                 {
                     "number": 3,
@@ -468,6 +470,10 @@ class ForgeAdapterTest(unittest.TestCase):
 
         result = self.invoke(["issue", "list"], env=GITEA_ENV, http=http)
         self.assertEqual(result.code, 0, result.err)
+        # the first page sets the page size the server keeps to, so a short list costs one more, empty page
+        self.assertEqual([(urllib.parse.urlsplit(url).path, urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["page"])
+                          for _method, url, _body in result.http],
+                         [("/api/v1/repos/acme/widgets/issues", ["1"]), ("/api/v1/repos/acme/widgets/issues", ["2"])])
         data = self.json(result)
         self.assertEqual(data[0]["state"], "open")
         self.assertEqual(data[0]["labels"], ["bug"])
@@ -879,6 +885,8 @@ class ForgeAdapterTest(unittest.TestCase):
     def test_pr_view_gitea_reads_commits(self):
         def http(method, url, body):
             if "/pulls/6/commits" in url:
+                if "page=1" not in url:
+                    return []
                 return [
                     {"sha": "cafe", "commit": {"message": "Fix crash\n\nCloses #12"}},
                     {"sha": "beef", "commit": {"message": "Add test"}},
@@ -968,6 +976,155 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual(len(data["commits"]), 53)
         self.assertEqual(len(data["commit_messages"]), 53)
         self.assertEqual(forge.PR_COMMIT_LIMIT, 100)
+
+    def test_pr_view_gitea_commits_survive_a_server_page_cap(self):
+        commits = [
+            {"sha": f"sha{i}", "commit": {"message": f"msg {i}"}} for i in range(53)
+        ]
+
+        def http(method, url, body):
+            if "/pulls/6/commits" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                page = int(query.get("page", ["1"])[0])
+                size = min(int(query.get("limit", ["30"])[0]), 20)
+                return commits[(page - 1) * size : page * size]
+            if url.endswith("/pulls/6"):
+                return {
+                    "number": 6,
+                    "title": "Change",
+                    "body": "",
+                    "state": "open",
+                    "merged": False,
+                    "html_url": "https://git.company.tld/acme/widgets/pulls/6",
+                    "base": {"ref": "main"},
+                    "head": {"ref": "feature", "sha": "sha0"},
+                    "user": {"login": "dev"},
+                }
+            raise AssertionError(f"unexpected {method} {url}")
+
+        result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        data = self.json(result)
+        self.assertEqual(len(data["commits"]), 53)
+        self.assertEqual(
+            [item["sha"] for item in data["commit_messages"]], [f"sha{i}" for i in range(53)]
+        )
+
+    def test_pr_view_gitea_commits_fail_on_an_error_mid_list(self):
+        commits = [
+            {"sha": f"sha{i}", "commit": {"message": f"msg {i}"}} for i in range(53)
+        ]
+
+        def http(method, url, body):
+            if "/pulls/6/commits" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                page = int(query.get("page", ["1"])[0])
+                size = min(int(query.get("limit", ["30"])[0]), 20)
+                if page == 2:
+                    return ({"message": "server error"}, 500)
+                return commits[(page - 1) * size : page * size]
+            if url.endswith("/pulls/6"):
+                return {
+                    "number": 6,
+                    "title": "Change",
+                    "body": "",
+                    "state": "open",
+                    "merged": False,
+                    "html_url": "https://git.company.tld/acme/widgets/pulls/6",
+                    "base": {"ref": "main"},
+                    "head": {"ref": "feature", "sha": "sha0"},
+                    "user": {"login": "dev"},
+                }
+            raise AssertionError(f"unexpected {method} {url}")
+
+        result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 1)
+        self.assertIn("server error", result.err)
+
+    def test_pr_view_gitea_commits_fail_when_the_server_ignores_page(self):
+        commits = [
+            {"sha": f"sha{i}", "commit": {"message": f"msg {i}"}} for i in range(53)
+        ]
+        cap = 50
+
+        def http(method, url, body):
+            if "/pulls/6/commits" in url:
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                size = min(int(query.get("limit", ["30"])[0]), cap)
+                return commits[:size]
+            if url.endswith("/pulls/6"):
+                return {
+                    "number": 6,
+                    "title": "Change",
+                    "body": "",
+                    "state": "open",
+                    "merged": False,
+                    "html_url": "https://git.company.tld/acme/widgets/pulls/6",
+                    "base": {"ref": "main"},
+                    "head": {"ref": "feature", "sha": "sha0"},
+                    "user": {"login": "dev"},
+                }
+            raise AssertionError(f"unexpected {method} {url}")
+
+        for cap in (50, 20):
+            with self.subTest(cap=cap):
+                result = self.invoke(["pr", "view", "6"], env=GITEA_ENV, http=http)
+                self.assertEqual(result.code, 1)
+                self.assertIn("the server ignores `page`; list incomplete", result.err)
+
+    def test_issue_list_gitea_stops_when_the_server_ignores_page(self):
+        issues = [
+            {
+                "number": n,
+                "title": f"Issue {n}",
+                "body": "",
+                "state": "open",
+                "labels": [],
+                "html_url": f"https://git.company.tld/acme/widgets/issues/{n}",
+                "user": {"login": "dev"},
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for n in range(1, 81)
+        ]
+
+        def http(method, url, body):
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            return issues[: int(query["limit"][0])]
+
+        result = self.invoke(["issue", "list", "--limit", "100"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual([item["number"] for item in self.json(result)], list(range(1, 51)))
+        self.assertEqual(len(result.http), 2)
+
+    def test_gitea_issue_and_label_lists_survive_a_server_page_cap(self):
+        issues = [
+            {
+                "number": n,
+                "title": f"Issue {n}",
+                "body": "",
+                "state": "open",
+                "labels": [],
+                "html_url": f"https://git.company.tld/acme/widgets/issues/{n}",
+                "user": {"login": "dev"},
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for n in range(1, 31)
+        ]
+        labels = [{"id": n, "name": f"l{n}", "color": "ffffff", "description": ""} for n in range(1, 31)]
+
+        def http(method, url, body):
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            page, size = int(query["page"][0]), min(int(query["limit"][0]), 20)
+            listed = issues if "/issues" in url else labels
+            return listed[(page - 1) * size : page * size]
+
+        result = self.invoke(["issue", "list", "--limit", "100"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual([item["number"] for item in self.json(result)], list(range(1, 31)))
+        self.assertEqual(len(result.http), 2)  # the second page is shorter than the first: the list ends there
+        result = self.invoke(["label", "list"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual([item["name"] for item in self.json(result)], [f"l{n}" for n in range(1, 31)])
 
     def test_pr_view_github_splits_cross_repo_closing_issues(self):
         def ref(number, repo=None):
@@ -1539,6 +1696,7 @@ class ForgeAdapterTest(unittest.TestCase):
             if method == "GET" and url.split("?")[0].endswith("/labels"):
                 return [
                     {
+                        "id": 3,
                         "name": "bug",
                         "description": "broken",
                         "color": "#d73a4a",
@@ -1556,7 +1714,7 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual(listed.code, 0, listed.err)
         self.assertEqual(
             self.json(listed),
-            [{"name": "bug", "description": "broken", "color": "d73a4a"}],
+            [{"name": "bug", "description": "broken", "color": "d73a4a", "id": "3"}],
         )
 
         created = self.invoke(
@@ -1613,10 +1771,229 @@ class ForgeAdapterTest(unittest.TestCase):
         self.assertEqual(posted, [])
         self.assertEqual(
             self.json(result),
-            {"name": "bug", "description": "broken", "color": "d73a4a"},
+            {"name": "bug", "description": "broken", "color": "d73a4a", "id": ""},
         )
 
     # -- errors ----------------------------------------------------------
+
+    def test_issue_events_github(self):
+        def node(kind, label, login, at):
+            return {"__typename": kind, "createdAt": at, "actor": {"login": login}, "label": label}
+
+        page_one = [node("LabeledEvent", {"id": f"LA_{i}", "name": f"l{i}"}, "octo", "2026-11-27T10:00:00Z")
+                    for i in range(99)] + [{"__typename": "AssignedEvent"}]
+        page_two = [node("UnlabeledEvent", {"id": "LA_nh", "name": "factory:needs-human"}, "mallory",
+                         "2026-11-27T11:00:00Z")]
+        calls = []
+
+        def gh(cmd):
+            calls.append(cmd)
+            self.assertEqual(cmd[:3], ["gh", "api", "graphql"])
+            self.assertIn("itemTypes: [LABELED_EVENT, UNLABELED_EVENT]", cmd[4])
+            self.assertIn("owner=acme", cmd)
+            self.assertIn("name=widgets", cmd)
+            self.assertIn("number=7", cmd)
+            second = "after=c1" in cmd
+            return {"data": {"repository": {"issue": {"timelineItems": {
+                "pageInfo": {"hasNextPage": not second, "endCursor": "c1"},
+                "nodes": page_two if second else page_one}}}}}
+
+        result = self.invoke(["issue", "events", "7"], gh=gh)
+        self.assertEqual(result.code, 0, result.err)
+        data = self.json(result)
+        self.assertEqual(len(result.gh), 2)
+        self.assertNotIn("after=c1", calls[0])
+        self.assertEqual(len(data), 100)
+        self.assertEqual(data[0], {"event": "labeled", "label": "l0", "label_id": "LA_0", "actor": "octo",
+                                   "created_at": "2026-11-27T10:00:00Z"})
+        self.assertEqual(data[-1], {"event": "unlabeled", "label": "factory:needs-human", "label_id": "LA_nh",
+                                    "actor": "mallory", "created_at": "2026-11-27T11:00:00Z"})
+
+        def pages(last, kind="LabeledEvent"):
+            def gh(cmd):
+                n = next((int(x[len("after=c"):]) for x in cmd if x.startswith("after=c")), 0) + 1
+                return {"data": {"repository": {"issue": {"timelineItems": {
+                    "pageInfo": {"hasNextPage": n < last, "endCursor": f"c{n}"},
+                    "nodes": [node(kind, {"id": "LA_x", "name": "x"}, "octo", "")] * 100}}}}}
+            return gh
+
+        result = self.invoke(["issue", "events", "7"], gh=pages(10))
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(len(self.json(result)), 1000)
+        result = self.invoke(["issue", "events", "7"], gh=pages(11))
+        self.assertEqual(result.code, 6)
+        result = self.invoke(["issue", "events", "7"], gh=pages(99, "AssignedEvent"))
+        self.assertEqual(result.code, 6)
+        self.assertEqual(len(result.gh), 11)
+        result = self.invoke(["issue", "events", "7"], gh=pages(12))
+        self.assertEqual(result.code, 6)
+        self.assertIn("more than 1000 label events", result.err)
+        self.assertEqual(len(result.gh), 11)
+        self.assertNotIn("--hostname", calls[0])
+        ghe = self.invoke(["issue", "events", "7"], git_url="git@github.company.tld:acme/widgets.git", gh=pages(1))
+        self.assertEqual(ghe.code, 0, ghe.err)
+        self.assertIn(("--hostname", "github.company.tld"), list(zip(ghe.gh[0], ghe.gh[0][1:])))
+        result = self.invoke(["issue", "events", "7"], gh=lambda cmd: {"data": {"repository": {"issue": None}}})
+        self.assertEqual(result.code, 1)
+        self.assertIn("no timeline for issue 7", result.err)
+
+        def labels(cmd):
+            self.assertEqual(cmd[:3], ["gh", "label", "list"])
+            self.assertIn("name,description,color,id", cmd)
+            return [{"name": "factory:issue", "description": "", "color": "ededed", "id": "LA_kind"}]
+
+        listed = self.invoke(["label", "list"], gh=labels)
+        self.assertEqual(listed.code, 0, listed.err)
+        self.assertEqual(self.json(listed), [{"name": "factory:issue", "description": "", "color": "ededed",
+                                              "id": "LA_kind"}])
+
+    def test_issue_events_gitea(self):
+        timeline = [{"type": "comment", "body": "hello", "user": {"login": "octo"}, "created_at": "t0"}]
+        timeline += [{"type": "label", "body": "1", "label": {"id": 11, "name": "factory:issue"}, "user": {"login": "octo"},
+                      "created_at": f"t{i}"} for i in range(1, 60)]
+        timeline.append({"type": "label", "body": "", "label": {"id": 12, "name": "factory:needs-human"},
+                         "user": {"login": "mallory"}, "created_at": "t60"})
+
+        def http(method, url, body):
+            self.assertEqual(method, "GET")
+            self.assertIn("/api/v1/repos/acme/widgets/issues/7/timeline", url)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            page, size = int(query["page"][0]), int(query["limit"][0])
+            return timeline[(page - 1) * size: page * size]
+
+        result = self.invoke(["issue", "events", "7"], env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        data = self.json(result)
+        self.assertEqual(len(data), 60)
+        self.assertEqual(data[0], {"event": "labeled", "label": "factory:issue", "label_id": "11", "actor": "octo",
+                                   "created_at": "t1"})
+        self.assertEqual(data[-1], {"event": "unlabeled", "label": "factory:needs-human", "label_id": "12",
+                                    "actor": "mallory", "created_at": "t60"})
+        timeline = [{"type": "label", "body": "1", "label": {"name": "x"}, "user": {"login": "octo"},
+                     "created_at": f"t{i}"} for i in range(1001)]
+        result = self.invoke(["issue", "events", "7"], env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 6)
+        self.assertIn("more than 1000 label events", result.err)
+        timeline = [{"type": "comment", "body": "spam", "user": {"login": "mallory"}, "created_at": f"c{i}"}
+                    for i in range(5000)]
+        timeline.append({"type": "label", "body": "", "label": {"name": "factory:needs-human"},
+                         "user": {"login": "octo"}, "created_at": "t"})
+        result = self.invoke(["issue", "events", "7"], env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual([e["actor"] for e in self.json(result)], ["octo"])
+        timeline = [{"type": "comment", "body": "spam", "user": {"login": "mallory"}, "created_at": f"c{i}"}
+                    for i in range(20001)]
+        result = self.invoke(["issue", "events", "7"], env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 6)
+        self.assertIn("more than 20000 events", result.err)
+
+    def test_issue_list_label_filter(self):
+        def gh(cmd):
+            self.assertIn(("--label", "factory:issue"), list(zip(cmd, cmd[1:])))
+            return [{"number": 4, "state": "OPEN", "labels": [{"name": "factory:issue"}]}]
+
+        result = self.invoke(["issue", "list", "--label", "factory:issue", "--state", "all"], gh=gh)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertEqual(self.json(result)[0]["labels"], ["factory:issue"])
+        unfiltered = self.invoke(["issue", "list"], gh=lambda cmd: self.assertNotIn("--label", cmd) or [])
+        self.assertEqual(unfiltered.code, 0, unfiltered.err)
+
+        urls = []
+        served = [{"number": 4, "state": "open", "labels": [{"name": "factory:issue"}]}]
+        repo_labels = [{"id": 11, "name": "factory:issue"}]
+
+        def http(method, url, body):
+            urls.append(url)
+            if url.split("?")[0].endswith("/labels"):
+                return repo_labels
+            return served
+
+        result = self.invoke(["issue", "list", "--label", "factory:issue"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertIn("labels=factory%3Aissue", urls[-1])
+        self.assertEqual([issue["number"] for issue in self.json(result)], [4])
+        result = self.invoke(["issue", "list"], env=GITEA_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertNotIn("labels=", urls[-1])
+        served.append({"number": 5, "state": "open", "labels": [{"name": "bug"}]})
+        ignored = self.invoke(["issue", "list", "--label", "factory:issue"], env=GITEA_ENV, http=http)
+        self.assertEqual(ignored.code, 1)
+        self.assertIn("ignored the label filter", ignored.err)
+        repo_labels.clear()
+        absent = self.invoke(["issue", "list", "--label", "factory:issue"], env=GITEA_ENV, http=http)
+        self.assertEqual((absent.code, self.json(absent) if absent.code == 0 else absent.err), (0, []))
+
+    def test_issue_edit_github(self):
+        sent = []
+        labels = ["factory:state:resolving"]
+
+        def gh(cmd):
+            sent.append(cmd)
+            if cmd[2] == "view":
+                return {"number": 4, "state": "OPEN", "labels": [{"name": name} for name in labels]}
+            return ""
+
+        argv = ["issue", "edit", "4", "--add-label", "factory:state:resolving", "--remove-label",
+                "factory:claimed", "--add-assignee", "octo"]
+        result = self.invoke(argv, gh=gh)
+        self.assertEqual(result.code, 0, result.err)
+        edit = sent[0]
+        self.assertEqual(edit[:6], ["gh", "issue", "edit", "4", "-R", "acme/widgets"])
+        pairs = list(zip(edit, edit[1:]))
+        for pair in (("--add-label", "factory:state:resolving"), ("--remove-label", "factory:claimed"),
+                     ("--add-assignee", "octo")):
+            self.assertIn(pair, pairs)
+        self.assertEqual(self.json(result)["labels"], ["factory:state:resolving"])
+        labels[:] = ["factory:claimed"]
+        unchanged = self.invoke(argv, gh=gh)
+        self.assertEqual(unchanged.code, 1)
+        self.assertIn("factory:state:resolving not added, factory:claimed not removed", unchanged.err)
+        empty = self.invoke(["issue", "edit", "4"], gh=gh)
+        self.assertEqual(empty.code, 2)
+
+    def test_issue_edit_gitea(self):
+        base = "https://git.company.tld/api/v1/repos/acme/widgets"
+        repo_labels = [{"id": 11, "name": "factory:claimed"}, {"id": 12, "name": "factory:state:resolving"}]
+        state = {"labels": [{"id": 21, "name": "factory:claimed"}], "assignees": [{"login": "alice"}]}
+        calls = []
+        honour = [True]
+
+        def http(method, url, body):
+            path = url.split("?")[0]
+            calls.append((method, path, body))
+            if method == "GET" and path == base + "/labels":
+                return repo_labels
+            if method == "GET" and path == base + "/issues/4":
+                return {"number": 4, "state": "open", **state}
+            if not honour[0]:
+                return {}
+            if method == "POST" and path == base + "/issues/4/labels":
+                state["labels"] += [label for label in repo_labels if label["id"] in body["labels"]]
+            elif method == "DELETE" and path.startswith(base + "/issues/4/labels/"):
+                label_id = int(path.rsplit("/", 1)[1])
+                state["labels"] = [label for label in state["labels"] if label["id"] != label_id]
+            elif method == "PATCH" and path == base + "/issues/4":
+                state["assignees"] = [{"login": login} for login in body["assignees"]]
+            return {}
+
+        argv = ["issue", "edit", "4", "--add-label", "factory:state:resolving", "--remove-label",
+                "factory:claimed", "--remove-label", "factory:unknown", "--add-assignee", "octo"]
+        result = self.invoke(argv, env=TOKEN_ENV, http=http)
+        self.assertEqual(result.code, 0, result.err)
+        self.assertIn(("POST", base + "/issues/4/labels", {"labels": [12]}), calls)
+        self.assertIn(("DELETE", base + "/issues/4/labels/21", None), calls)
+        self.assertEqual([c for c in calls if c[0] == "DELETE"], [("DELETE", base + "/issues/4/labels/21", None)])
+        self.assertIn(("PATCH", base + "/issues/4", {"assignees": ["alice", "octo"]}), calls)
+        self.assertEqual(self.json(result)["labels"], ["factory:state:resolving"])
+        missing = self.invoke(["issue", "edit", "4", "--add-label", "nope"], env=TOKEN_ENV, http=http)
+        self.assertEqual(missing.code, 4)
+        self.assertIn("label not found: nope (create it first with label create)", missing.err)
+        honour[0] = False
+        ignored = self.invoke(["issue", "edit", "4", "--add-label", "factory:claimed"], env=TOKEN_ENV, http=http)
+        self.assertEqual(ignored.code, 1)
+        self.assertIn("factory:claimed not added", ignored.err)
+        anonymous = self.invoke(["issue", "edit", "4", "--add-label", "factory:claimed"], env=GITEA_ENV, http=http)
+        self.assertEqual(anonymous.code, 3)
 
     def test_missing_token_exits_3(self):
         result = self.invoke(
