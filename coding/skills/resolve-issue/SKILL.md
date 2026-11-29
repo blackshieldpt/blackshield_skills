@@ -359,7 +359,10 @@ and only these: this plugin's `review` skill with `quick issue <N>` (Claude Code
 `/coding:review quick issue <N>`; told the issue so it judges intent against the claims
 and evidence-table comment rather than a PR body) and, if present, the built-in
 `/code-review low` and `/security-review` — never with `--fix`, `--comment`, `--post`, or
-`ultra`. They dispatch their own subagents, which Setup allows. Their findings enter round
+`ultra`. They dispatch their own subagents, which Setup allows. Each ends with its own
+report and verdict: that is input to this phase, not the end of this run. Go on with the
+rest of phase 6 and then phase 7; never return this skill's result after a review skill's
+report. Their findings enter round
 one with Impact mapped to severity per the `review` skill's handoff rule (HIGH with data
 loss / security → `critical`, other HIGH → `high`, MED → `medium`, LOW → `low`). Files
 this change creates stay untracked until phase 7, and the built-ins may review only

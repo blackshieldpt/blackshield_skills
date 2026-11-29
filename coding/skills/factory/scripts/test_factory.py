@@ -507,6 +507,17 @@ class DriveTest(unittest.TestCase):
         out = json.dumps({"total_cost_usd": 0.5, "structured_output": block("ACCEPT")})
         self.assertEqual(self.run_with(f"echo '{out}'"), (block("ACCEPT"), 0.5))
 
+    def test_tells_the_step_to_finish_its_skill(self):
+        out = json.dumps({"structured_output": block("ACCEPT")})
+        with tempfile.TemporaryDirectory() as keep:
+            args = Path(keep) / "args"
+            self.run_with(f"for a in \"$@\"; do printf '%s\\n' \"$a\"; done > {args}; echo '{out}'")
+            passed = args.read_text().splitlines()
+        self.assertIn("--append-system-prompt", passed)
+        rule = passed[passed.index("--append-system-prompt") + 1]
+        self.assertEqual(rule, factory.STEP_RULE)
+        self.assertIn("not the end of this task", rule)
+
     def test_reads_verbose_output(self):
         out = json.dumps([{"type": "system"}, {"type": "result", "total_cost_usd": 0.5,
                                                 "structured_output": block("REJECT")}])

@@ -662,5 +662,17 @@ class FormalCheckTest(unittest.TestCase):
                 self.assertIn(phrase, self.formal)
 
 
+
+class NestedReportTest(unittest.TestCase):
+    """A review skill's report ends that skill, not resolve-issue: a headless step once returned
+    STOPPED right after `review` printed its verdict."""
+
+    def test_a_review_skills_report_does_not_end_the_run(self) -> None:
+        phase6 = normalise(section(read(SKILL), "## 6. Adversarial review", "## 7. PR, then merge"))
+        self.assertIn("Each ends with its own report and verdict: that is input to this phase, "
+                      "not the end of this run.", phase6)
+        self.assertIn("never return this skill's result after a review skill's report", phase6)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -153,9 +153,18 @@ def schema_for(state: str) -> dict[str, Any]:
     }
 
 
+STEP_RULE = (
+    "You are running one factory step unattended. Carry the skill the prompt names through every "
+    "one of its phases before you return the structured result. A report printed by a skill it "
+    "calls (for example `coding:review`) is that skill's output, not the end of this task: go on "
+    "with the next phase. Return the structured result only when the named skill has finished, or "
+    "has stopped under its own stop rules."
+)
+
+
 def drive(prompt: str, state: str, usd: float, cwd: Path) -> tuple[Optional[dict], Optional[float]]:
     """Run one step in its own process group. Returns (structured output or None, cost)."""
-    cmd = ["claude", "-p", prompt, "--output-format", "json",
+    cmd = ["claude", "-p", prompt, "--append-system-prompt", STEP_RULE, "--output-format", "json",
            "--json-schema", json.dumps(schema_for(state)), "--max-budget-usd", str(usd),
            *shlex.split(os.environ.get("FACTORY_CLAUDE_ARGS", ""))]
     timeout = int(os.environ.get("FACTORY_STEP_TIMEOUT", "3600"))
