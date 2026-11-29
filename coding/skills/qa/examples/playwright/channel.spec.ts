@@ -1,7 +1,7 @@
 // Sample `coding:qa` accept channel for Playwright. Copy this directory to `qa/` in the
 // project under test; the actions it understands are listed in `channel.md`.
 //
-// Contract (SKILL.md, Channels): QA_STEPS names a JSON file
+// Contract (references/acceptance.md §5): QA_STEPS names a JSON file
 //   {"criterion": <n>, "steps": [{"action": "<action>", "args": {...}}]}
 // and QA_URL is the app's loopback base address. Each step prints one JSON line of raw
 // observations. Exit 0 means every step ran; a thrown error exits non-zero, and the skill

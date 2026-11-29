@@ -56,7 +56,8 @@ declaration wins; say which in the report when more than one has some.
   in project rules").
 - Every rule command runs in the worktree, gets `QA_WORKTREE` (the worktree) and `QA_PRIMARY`
   (the user's checkout, so `setup` can copy ignored files), and runs with the `deploy-env`
-  variables unset. Only the five deploy steps keep them.
+  variables unset. Take `deploy-env` names from every source's `## QA` section, not only the
+  winning one, and at every commit the mode reads rules at. Only the five deploy steps keep them.
 - Suites, `setup` and channels must never target a deployed environment.
 
 | Name | What it is |

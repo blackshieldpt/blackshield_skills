@@ -46,13 +46,14 @@ race the new code brought in.
 
 Only for `gate deploy` that Hard rule 7 allows, and only after a GO.
 
-- The deploy steps, `deploy-timeout` and `deploy-env` are read at `<since-ref>` and run from a
-  clean worktree there (`git reset --hard -q <since-ref SHA> && git clean -ffdxq`, no `setup`),
-  so the new code cannot redefine its own deploy. Each step gets its own argument first, then
-  `<sha>` and the gate worktree's path.
+- The deploy steps, `deploy-timeout` and `deploy-env` are read at `<since-ref>`, so the new code
+  cannot redefine its own deploy. Each step gets its own argument first, then `<sha>` and the
+  gate worktree's path.
 - `staging-version`, `deploy-staging`, `health-check` or `rollback` missing: no deploy ("deploy
   not run: missing `<name>`"). Never deploy without a rollback.
-- Run `setup` in a worktree at `<sha>` (the gate worktree). If it fails, no deploy.
+- In this order: run `setup` in a worktree at `<sha>` (the gate worktree); then clean the
+  since-ref worktree (`git reset --hard -q <since-ref SHA> && git clean -ffdxq`, no `setup`
+  there). The deploy steps run from that clean since-ref tree. If either step fails, no deploy.
 - The baseline is `staging-version`'s output, a 40-hex SHA, and `health-check <baseline>` must
   pass. Otherwise no deploy.
 - Run `deploy-staging`, then poll `health-check <sha>` until it passes or `deploy-timeout` runs

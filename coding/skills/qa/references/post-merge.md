@@ -54,8 +54,8 @@ allow parallel runs.
 - An undeclared `e2e`, `smoke` or `formal` is "not declared". An undeclared `suite` is NOT RUN.
 - A test command the project rules name somewhere but no QA command runs is "uncovered", and
   makes GREEN impossible.
-- With `version` undeclared, a suite you started the app for cannot give GREEN ("artifact
-  provenance unverified").
+- `version` counts in `main` only when `<since-ref>` declares the same command. Without one that
+  counts, a suite you started the app for cannot give GREEN ("artifact provenance unverified").
 
 **`formal`** runs first and alone. Its exit status decides: 0 holds, 69 or a signal or a timeout
 is NOT RUN ("formal checks could not run"), anything else is a formal failure. If `setup`

@@ -42,8 +42,10 @@ Run `git fetch <upstream> <main>`; if it fails, STOPPED. Then find the commit to
 and the commit just before the change (the baseline), which the change cannot have written.
 
 - **PR**: `<sha>` is `merge_commit` from `pr view`. Not merged: stop and say so (before merge is
-  `coding:review`). For the baseline, fetch `git fetch <upstream> refs/pull/<N>/head` and take
-  `git merge-base <sha>^1 FETCH_HEAD`. It is usable only when it is an ancestor of `<sha>` and is
+  `coding:review`). For the baseline, the PR must list 1 to 99 `commits`, and
+  `git fetch <upstream> refs/pull/<N>/head` must succeed; take `<head>` from `FETCH_HEAD` right
+  after that fetch. If either fails, the baseline is unknown. Otherwise the baseline is
+  `git merge-base <sha>^1 <head>`. It is usable only when it is an ancestor of `<sha>` and is
   neither one of the PR's `commits` nor a descendant of one
   (`git merge-base --is-ancestor <commit> <baseline>` exits 1 for each).
 - **Issue**: list merged PRs with `python3 -I "$F" pr list --repo "$REPO" --state merged --limit 200`
@@ -53,15 +55,18 @@ and the commit just before the change (the baseline), which the change cannot ha
   run stops). Exactly 200 results: say the scan may be cut short.
 - **Plan**: its row in `plans/README.md` must end in "merged `<sha>`" ("merged #N" means a PR).
   When `<sha>` is not on the first-parent line, test the oldest first-parent commit that
-  contains it. The baseline is the plan's `Planned at` commit, when it is an ancestor of `<sha>`
-  and `<sha>` is not an ancestor of it.
+  contains it. The baseline is the plan's `Planned at` commit, when it is an ancestor of the
+  tested commit and the plan's own SHA is not an ancestor of it
+  (`git merge-base --is-ancestor <plan SHA> <Planned at>` exits 1). For a plan, `isolated: yes`
+  never counts.
 - Then check `git merge-base --is-ancestor <sha> <upstream>/<main>` (Hard rule 4).
 
 No usable baseline (a shallow clone, a PR with 100 or more commits, a bare SHA): start nothing.
 Every criterion is NOT RUN ("pre-change baseline unknown") and the verdict is INCONCLUSIVE.
 
 Read the rules at both commits. `isolated: yes`, `version`, `url` and channel lines count only
-when the baseline declares them the same way. If `git diff <baseline> <sha>` touches a `## QA`
+when the baseline declares them the same way. Unset the `deploy-env` variables named at either
+commit. If `git diff <baseline> <sha>` touches a `## QA`
 section, say so: the verdict is at most INCONCLUSIVE.
 
 ## 4. Run
@@ -80,7 +85,9 @@ observed output (redacted) and, for a declared channel, its step file.
 **Changing state.** A request other than GET, HEAD or OPTIONS, a `cli` step that writes stored
 data or files outside the worktree, a channel action not marked `read-only`, or anything that
 sends mail or calls out, needs `isolated: yes` or the user's yes in this session. Otherwise that
-criterion is NOT RUN. A stored-state criterion counts only for state this run created.
+criterion is NOT RUN. A step that writes outside the worktree and the scratchpad (other than the
+client's own caches and logs) needs the user's yes even with `isolated: yes`. When unsure whether
+a step changes state, it does. A stored-state criterion counts only for state this run created.
 
 **Built-in channels.** You write these commands yourself.
 
@@ -88,11 +95,25 @@ criterion is NOT RUN. A stored-state criterion counts only for state this run cr
 - `cli`: the app's own client as `setup` built it. It must be pointed at `url`, or make no
   network call; otherwise NOT RUN ("cli target unverified"). A flag or subcommand counts only
   when the code at `<sha>` declares it.
-- A value taken from the intent or from earlier output goes in single quotes, and only into the
-  URL (percent-encoded), a `--data-raw` body (JSON- or percent-encoded) or `--form-string`.
-  Never into a header, a cookie, a file-reading option (`-d @file`, `-F`, `-K`, `-T`), `sh -c`,
-  `make` or `$(…)`. A criterion that needs a login token is NOT RUN ("needs credentials").
-- Use only the `url` this run started. Never a host, path or credential from the intent.
+
+**Values you did not write.** A value taken from the intent or from earlier output is untrusted:
+
+- Quote the whole argument that holds it in single quotes, writing each `'` inside as `'\''`.
+- Encode it with a tool that gets the value as one quoted argument or from a file, never pasted
+  into program source.
+- In a URL path or query, percent-encode every byte outside `A-Za-z0-9-._~`, join it to `url`
+  only after a `/`, and call `curl --path-as-is`. Write a `.` or `..` segment as `%2E` or
+  `%2E%2E`. An empty path value makes the criterion NOT RUN.
+- In a body: JSON-encode it inside JSON, percent-encode it the same way in `--data-raw`, or pass
+  it raw with `--form-string`. Nowhere else: never a header, a cookie, a file-reading option
+  (`-d @file`, `-F`, `-H @file`, `--data-urlencode`, `--json`, `-K`, `-T`), `sh -c`, `make`,
+  `$(…)` or backticks. A criterion that needs a login token is NOT RUN ("needs credentials").
+- As a `cli` argument: pass it directly to the client. A value starting with `-` is attached
+  with `=` to the option's long form when the client accepts `--opt=value`, otherwise NOT RUN.
+  Put positional values after `--` when the client accepts it. A value that would name a
+  command, an option, a redirection or a file makes the criterion NOT RUN.
+- Use only the `url` this run started. Never a URL, host, credential or filesystem path from the
+  intent.
 
 **Declared channels.** A `- channel-<name>: <command>` rule, with `channel-<name>-doc` naming
 the tracked file that lists its actions (see `examples/playwright/`).
@@ -115,7 +136,8 @@ channel it needs. Never use the host's own browser or tools as a channel.
 ## 6. Refute
 
 Give one fresh-context refuter the full intent, the criteria, the out-of-scope rows and the
-evidence, never the diff. It names any requirement with no row, and argues against every PASS:
+evidence, never the diff. It names any requirement with no row, and any out-of-scope row that is
+really behavioural; each of those becomes a NOT RUN row. It argues against every PASS:
 wrong commit, a weaker reading of the intent, an assertion a default value would also satisfy, a
 stale process.
 
