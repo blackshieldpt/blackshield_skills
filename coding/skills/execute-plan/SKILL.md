@@ -1,7 +1,7 @@
 ---
 name: execute-plan
 description: "This skill should be used when the user asks to \"execute plan N\", \"dispatch plan 003 to haiku\", \"run this plan with a cheaper model\", \"hand plans/002-x.md to an executor\", or \"review-merged\" / \"review the merged plans\" — plans written by coding:improve under plans/ (or advisor-plans/). It dispatches one executor subagent in an isolated worktree, reviews its diff like a tech lead against the plan (done criteria re-run, scope, tests, falsifiability bar) and renders APPROVE / REVISE / BLOCK; review-merged reviews several executed plans merged together as one change. Never edits code, merges, or pushes. Not for fixing an issue end to end (coding:resolve-issue) or for writing or critiquing plans (coding:improve, coding:review-plan)."
-version: 0.3.0
+version: 0.2.0
 argument-hint: "<plan file | plan number> [<model>] | review-merged [<base>]"
 ---
 
@@ -73,13 +73,3 @@ qualifying plan with no `Premise verified` line through `coding:review-plan`.
 
 **Tone.** Report the verdict plainly with its evidence; a BLOCK that says what survives is
 worth more than an APPROVE given to be agreeable.
-
-Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
-stop included; the final report carries the result block it defines, placed as its rule 1
-says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
-A run that ends on a question for which this skill's row in that file names no verdict
-prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `execute`,
-`review-merged`. For `execute`, its `verdict` is one of `APPROVE`, `BLOCK`, `STOPPED`. For
-`review-merged`, its `verdict` is one of `FINDINGS`, `CLEAN`, `STOPPED`. Its `artifacts`
-use `plan:`, `branch:`, `sha:`. Its `kind` is `-`. Its `severity` is `-`. Its `escalate`
-follows this skill's row in that file.

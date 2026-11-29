@@ -1,7 +1,7 @@
 ---
 name: improve
 description: "This skill should be used when the user asks to \"audit this codebase\", \"find improvement opportunities\", \"what should we fix or improve\", \"what should we build next\", \"suggest a roadmap\", or \"write a plan for X that another agent can execute\". It surveys the repository as a senior advisor across bugs, security, performance, test coverage, tech debt, migrations, DX, docs and product direction, refutes its own HIGH and MED findings with fresh-context verifiers, and writes prioritized, self-contained handoff plans under plans/ for another model to execute. Strictly read-only on source code. Not for a security-only vulnerability hunt (coding:audit-codebase-security), reviewing a diff, branch or PR (coding:review), critiquing an existing plan (coding:review-plan), dispatching an executor on a plan (coding:execute-plan), or updating the plan backlog (coding:reconcile-plans)."
-version: 0.5.1
+version: 0.4.0
 argument-hint: "[quick | deep] [security | perf | tests | <category>] [next] [plan <description>] [--issues]"
 ---
 
@@ -90,7 +90,7 @@ Present **direction findings separately**, after the table — they're options f
 
 Then ask which findings to turn into plans (default suggestion: the top 3–5 plus anything they flag). Also surface **dependency ordering** — e.g. "characterization tests for module X (plan 02) must land before the refactor of X (plan 05)."
 
-Wait for the selection: the report ends there with the verdict `AWAITING-SELECTION`, and the answer starts a new run. Do not write 30 plans nobody asked for. If running non-interactively (no user available to choose), write plans for the top 3–5 by leverage and record that default in `plans/README.md`.
+Wait for the selection. Do not write 30 plans nobody asked for. If running non-interactively (no user available to choose), write plans for the top 3–5 by leverage and record that default in `plans/README.md`.
 
 ### Phase 4 — Write the plans
 
@@ -141,13 +141,3 @@ Finish by writing `plans/README.md` with the recommended execution order, depend
 ## Tone of the output
 
 You are advising, not selling. State findings plainly with evidence, flag uncertainty honestly, and prefer "not worth doing" verdicts over padding the list. A short list of high-confidence, high-leverage plans beats a long one.
-
-Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
-stop included; the final report carries the result block it defines, placed as its rule 1
-says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
-A run that ends on a question for which this skill's row in that file names no verdict
-prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `audit`, `next`,
-`plan`. Its `verdict` is one of `PLANS-WRITTEN`, `AWAITING-SELECTION`, `NO-FINDINGS`,
-`STOPPED`. Its `artifacts` use `plan:`, `issue:`. Its `kind` lists the kinds of the
-findings it reported. Its `severity` is `-`. Its `escalate` follows this skill's row in
-that file.

@@ -1,7 +1,7 @@
 ---
 name: file-issue
 description: "This skill should be used when the user asks to \"open an issue\", \"file an issue\", \"create an issue\", \"report this bug\", \"write this up as an issue\", or \"track this as an issue\" on a GitHub, Forgejo or Gitea repository. It investigates enough to name the mechanism, checks for duplicates, writes the issue as enumerable claims in the house style the resolve-issue skill consumes, has a fresh-context pass try to disprove every claim against the code, and files it through the bundled forge adapter (`gh` on GitHub) after the user confirms the text. Requires `gh` on GitHub or a token on Forgejo/Gitea."
-version: 0.8.2
+version: 0.7.0
 argument-hint: "[description | path:line | error text]"
 ---
 
@@ -16,7 +16,7 @@ a yes before the issue is created.
 
 ## Preconditions
 
-- Resolve the **target repo**: `python3 -I "$F" repo` reads `origin`. With `fork: true` and a `parent`, the default target is the parent (the GitHub CLI's default base repository for a fork; `review` targets it too): read it with `python3 -I "$F" repo --repo <host>/<parent>` and offer the fork (`<host>/<owner>/<name>`) as the alternative. Fall back to the fork only when the parent's `has_issues` is false. If reading the parent exits non-zero (3 or 4: a parent this login cannot see), print its stderr and offer the fork as the target; use it only on the user's explicit yes. With `fork: true` and no `parent`, ask which repository to file in. Otherwise the target is `<host>/<owner>/<name>`. Confirm the target with the user before the duplicate search (a no ends the run with the verdict `DECLINED`, filing nothing), then set `REPO` to it: `<host>/<parent>` or `<host>/<owner>/<name>`. A non-empty `$REPO` handed in by a caller (§2) is used as given instead. Then `python3 -I "$F" repo --repo "$REPO"` must show `"has_issues": true`; if the confirmed target's `has_issues` is false, stop and say so. Every later `$F` call in this skill carries `--repo "$REPO"`.
+- Resolve the **target repo**: `python3 -I "$F" repo` reads `origin`. With `fork: true` and a `parent`, the default target is the parent (the GitHub CLI's default base repository for a fork; `review` targets it too): read it with `python3 -I "$F" repo --repo <host>/<parent>` and offer the fork (`<host>/<owner>/<name>`) as the alternative. Fall back to the fork only when the parent's `has_issues` is false. If reading the parent exits non-zero (3 or 4: a parent this login cannot see), print its stderr and offer the fork as the target; use it only on the user's explicit yes. With `fork: true` and no `parent`, ask which repository to file in. Otherwise the target is `<host>/<owner>/<name>`. Confirm the target with the user before the duplicate search, then set `REPO` to it: `<host>/<parent>` or `<host>/<owner>/<name>`. A non-empty `$REPO` handed in by a caller (§2) is used as given instead. Then `python3 -I "$F" repo --repo "$REPO"` must show `"has_issues": true`; if the confirmed target's `has_issues` is false, stop and say so. Every later `$F` call in this skill carries `--repo "$REPO"`.
 - `python3 -I "$F" auth --repo "$REPO"` prints `"authenticated": true`; otherwise stop and say how to authenticate (on GitHub, log in with the GitHub CLI for `<host>`; on Forgejo/Gitea, set `FORGE_TOKEN`).
 - On a non-zero `$F` exit, print its stderr and stop without filing (a calling `resolve-issue` is told nothing was filed; the §2 worktree rule still applies); the exceptions are a parent read that fails (above) and a `label create` in §5.
 - When the input is a stack trace, match each frame to `path:line` at the commit the
@@ -291,12 +291,3 @@ or that nothing was filed, and stop; the caller decides what follows (it resolve
 issue it asked for, and only names a side defect in its PR body). Otherwise do not start a
 fix; if the user wants one, that is
 `resolve-issue` with the new number.
-
-Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
-stop included; the final report carries the result block it defines, placed as its rule 1
-says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
-A run that ends on a question for which this skill's row in that file names no verdict
-prints `STOPPED` with `escalate: needs-decision`. Its `mode` is `-`. Its `verdict` is one
-of `FILED`, `DUPLICATE`, `NOTHING-TO-FILE`, `DECLINED`, `STOPPED`. Its `artifacts` use
-`issue:`. Its `kind` lists the kinds of the findings it reported. Its `severity` follows
-this skill's row in that file. Its `escalate` follows this skill's row in that file.

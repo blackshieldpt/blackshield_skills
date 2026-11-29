@@ -1,7 +1,7 @@
 ---
 name: resolve-issue
 description: "This skill should be used when the user asks to \"fix issue N\", \"resolve issue N\", \"address issue N\", \"implement issue N\", \"open a PR for issue N\", \"close issue N\" (a duplicate or won't-fix close is one confirmed step), or \"land this change\" on a GitHub, Forgejo or Gitea repository. It takes a defect or feature from issue to merged PR, with one regression test per claim verified by mutation and a fresh-context adversarial review before the PR opens. Requires `gh` on GitHub or a token on Forgejo/Gitea. Not for ad-hoc fixes with no issue and no request to land them; for those, work normally."
-version: 0.13.0
+version: 0.12.1
 argument-hint: "[issue-number | branch | description]"
 ---
 
@@ -355,16 +355,6 @@ Commit only now, then push and open the PR — or, when the re-entry `pr list` f
 one, push and replace its body with `pr edit` — per `references/pr-and-merge.md`. Do not merge
 unless asked; when asked, follow the merge sequence there and stop at the first failing
 step.
-
-Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
-stop included; the final report carries the result block it defines, placed as its rule 1
-says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
-A run that ends on a question for which this skill's row in that file names no verdict
-prints `STOPPED` with `escalate: needs-decision`. Its `mode` is one of `fix`, `close`. For
-`fix`, its `verdict` is one of `PR-OPEN`, `MERGED`, `FAILED`, `STOPPED`. For `close`, its
-`verdict` is one of `CLOSED`, `STOPPED`. Its `artifacts` use `issue:`, `pr:`, `branch:`,
-`sha:`. Its `kind` is `-`. Its `severity` is `-`. Its `escalate` follows this skill's row
-in that file.
 
 ## Additional resources
 

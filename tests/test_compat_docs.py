@@ -19,8 +19,8 @@ PLAYBOOK = CODING / "review" / "references" / "playbook.md"
 
 ROWS = [
     ("`blueprint`, `clickhouse`", ["yes", "yes", "yes", "yes"]),
-    ("`audit-codebase-security`", ["yes", "yes (install `_shared`)", "yes (install `_shared`)", "yes"]),
-    ("`review` local scopes", ["yes", "yes (install `_shared`)", "yes (install `_shared`)", "yes"]),
+    ("`audit-codebase-security`", ["yes", "yes", "yes", "yes"]),
+    ("`review` local scopes", ["yes", "yes", "yes", "yes"]),
     (
         "`review` PR reads, `reconcile-plans` PR fallback",
         ["yes", "yes (`forge.py`; install `_shared`)", "yes (`forge.py`; install `_shared`)", "yes (`forge.py`)"],
@@ -33,15 +33,6 @@ ROWS = [
         "Plan workflows",
         ["yes", "yes (`forge.py`; install `_shared`)", "yes (`forge.py`; install `_shared`)", "yes (`forge.py`)"],
     ),
-    (
-        "`qa`",
-        ["yes", "yes (`forge.py`; install `_shared`)", "yes (`forge.py`; install `_shared`; needs network)", "yes (`forge.py`)"],
-    ),
-    (
-        "`verify-formal`",
-        ["yes", "yes (install `_shared`)", "yes (install `_shared`; needs network and a writable cache, or `TLA2TOOLS_JAR`)", "yes"],
-    ),
-    ("`factory`", ["yes", "yes (`forge.py`; install `_shared`; `tick` needs the `claude` command)", "yes (`forge.py`; install `_shared`; `tick` needs the `claude` command)", "yes (`forge.py`; token)"]),
 ]
 
 
@@ -221,7 +212,7 @@ class CompatibilityDocsTest(unittest.TestCase):
         paths += sorted(CODING.glob("*/references/*.md"))
         paths += sorted(CODING.glob("*/scripts/*.sh"))
         paths.append(HARNESS)
-        self.assertGreaterEqual(len(paths), 41)
+        self.assertGreaterEqual(len(paths), 30)
         for path in paths:
             rel = path.relative_to(REPO_ROOT).as_posix()
             text = read(path)
@@ -245,7 +236,7 @@ class CompatibilityDocsTest(unittest.TestCase):
     def test_skills_use_host_neutral_harness_forms(self):
         fallback = re.compile(r"Claude(-only| Code) fall ?back|fall back to the Claude-only")
         skills = sorted(CODING.glob("*/SKILL.md"))
-        self.assertGreaterEqual(len(skills), 11)
+        self.assertGreaterEqual(len(skills), 8)
         for path in skills:
             text = flat(read(path))
             text = re.sub(r"\(Claude Code: `\$ARGUMENTS`[;)]", "", text)
@@ -451,9 +442,6 @@ class CompatibilityDocsTest(unittest.TestCase):
             "coding/skills/resolve-issue/references/pr-and-merge.md",
             "coding/skills/resolve-issue/references/review.md",
             "coding/skills/resolve-issue/references/second-attempt.md",
-            "coding/skills/qa/SKILL.md",
-            "coding/skills/qa/references/acceptance.md",
-            "coding/skills/qa/references/post-merge.md",
         }
         for rel in sorted(allowed):
             with self.subTest(allowed=rel):
@@ -504,17 +492,14 @@ class CompatibilityDocsTest(unittest.TestCase):
                 with self.subTest(paragraph=rel):
                     self.assertIn(paragraph, flat(text))
                     self.assertIn(F_ISOLATED, flat(text))
-        self.assertGreaterEqual(calls, 61)
-        self.assertGreaterEqual(len(carriers), 10, carriers)
+        self.assertGreaterEqual(calls, 48)
+        self.assertGreaterEqual(len(carriers), 7, carriers)
 
     def test_shared_directory_is_documentation_and_adapter_only(self):
         shared = sorted(
             path.name for path in (CODING / "_shared").iterdir() if path.is_file()
         )
-        self.assertEqual(
-            shared,
-            ["factory-policy.md", "factory_policy.py", "forge.py", "harness.md", "result-contract.md", "result_block.py"],
-        )
+        self.assertEqual(shared, ["forge.py", "harness.md"])
 
 
 if __name__ == "__main__":
