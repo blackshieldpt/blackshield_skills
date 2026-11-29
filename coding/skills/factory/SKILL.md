@@ -56,10 +56,14 @@ the issue says. The engine therefore guards who approved which text:
 - On its first tick it pins the ids of its four labels. Only label events on those ids, made by
   a maintainer after the pin, count. A label renamed or recreated into a factory name stops the
   tick.
-- It records the issue's title and body when it admits the issue. Before every step it checks the
-  issue still has `factory:fix`, is still open (for `resolve-issue`), and has the same text.
-  Otherwise it escalates; clearing that escalation approves the current text.
+- It admits an issue only if nothing changed it after the maintainer's label (its last update
+  is no later than the label). Otherwise it escalates, and a maintainer clearing that escalation
+  approves the text as it then stands.
+- It fingerprints the title, the body, and every comment not written by a maintainer or by the
+  factory. Before each step, and again before it accepts a step's pull request, the issue must
+  still have `factory:fix`, still be open (for `resolve-issue`), and match the fingerprint.
+  Otherwise it escalates. Clearing an escalation about something else never approves new text.
 
-What it cannot see: an edit made between the maintainer's label and the next tick, and comments,
-which `resolve-issue` also reads. Use the factory only on repositories where the people who can
-edit or comment on a maintainer-labelled issue are trusted.
+What it cannot see: text a step reads that changes and changes back while the step runs. Use the
+factory only on repositories where the people who can edit or comment on a maintainer-labelled
+issue are known.

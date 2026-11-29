@@ -428,6 +428,7 @@ def _norm_issue_gh(data: dict[str, Any], with_comments: bool = False) -> dict[st
         "url": data.get("url", ""),
         "author": (data.get("author") or {}).get("login") or "",
         "created_at": data.get("createdAt") or data.get("created_at") or "",
+        "updated_at": data.get("updatedAt") or data.get("updated_at") or "",
     }
     if with_comments:
         issue["comments"] = [
@@ -446,6 +447,7 @@ def _norm_issue_gitea(data: dict[str, Any], with_comments: Optional[list] = None
         "url": data.get("html_url", ""),
         "author": (data.get("user") or {}).get("login") or "",
         "created_at": data.get("created_at") or "",
+        "updated_at": data.get("updated_at") or "",
     }
     if with_comments is not None:
         issue["comments"] = [_norm_comment_gitea(comment) for comment in with_comments]
@@ -682,7 +684,7 @@ GH_REPO_FIELDS = (
     "nameWithOwner,owner,name,visibility,isPrivate,isFork,parent,"
     "hasIssuesEnabled,defaultBranchRef,url"
 )
-GH_ISSUE_FIELDS = "number,title,body,state,labels,url,author,createdAt"
+GH_ISSUE_FIELDS = "number,title,body,state,labels,url,author,createdAt,updatedAt"
 GH_PR_FIELDS = (
     "number,title,body,state,mergeCommit,url,baseRefName,headRefName,"
     "headRefOid,author,closingIssuesReferences,commits"

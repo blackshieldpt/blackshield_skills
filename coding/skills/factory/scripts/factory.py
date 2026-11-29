@@ -152,24 +152,42 @@ def schema_for(state: str) -> dict[str, Any]:
 
 
 def drive(prompt: str, state: str, usd: float, cwd: Path) -> tuple[Optional[dict], Optional[float]]:
-    """Run one step. Returns (structured output or None, cost)."""
+    """Run one step in its own process group. Returns (structured output or None, cost)."""
     cmd = ["claude", "-p", prompt, "--output-format", "json",
            "--json-schema", json.dumps(schema_for(state)), "--max-budget-usd", str(usd),
            *shlex.split(os.environ.get("FACTORY_CLAUDE_ARGS", ""))]
     timeout = int(os.environ.get("FACTORY_STEP_TIMEOUT", "3600"))
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, text=True, start_new_session=True)
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        return None, None
+        out = None
+    finally:
+        try:
+            os.killpg(proc.pid, 9)  # the step's tests and apps go with it
+        except ProcessLookupError:
+            pass
+        proc.wait()
     try:
-        data = json.loads(proc.stdout)
+        data = json.loads(out or "")
     except json.JSONDecodeError:
         return None, None
-    cost = data.get("total_cost_usd")
+    if isinstance(data, list):  # --verbose prints every message; the last result counts
+        data = next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), {})
+    if not isinstance(data, dict):
+        return None, None
     block = data.get("structured_output")
-    if not valid(block, state):
-        return None, cost
-    return block, cost
+    return (block if valid(block, state) else None), data.get("total_cost_usd")
+
+
+def when(stamp: Any) -> datetime.datetime:
+    """A forge timestamp as an aware datetime; unparseable ones sort first."""
+    try:
+        value = datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)
 
 
 def valid(block: Any, state: str) -> bool:
@@ -193,7 +211,16 @@ class Tick:
         self.dir = git_dir / "factory"
         self.dir.mkdir(exist_ok=True)
         self.state_file = self.dir / "state.json"
-        self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+        self.state: dict[str, Any] = {}
+
+    def load(self) -> None:
+        """Read the state; call it only while holding the lock, for a tick."""
+        try:
+            self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise Stop(f"cannot read {self.state_file}: {exc}")
+        if not isinstance(self.state, dict):
+            raise Stop(f"{self.state_file} does not hold an object")
         self.state.setdefault("items", {})
         self.state.setdefault("admitted", {})
 
@@ -211,9 +238,11 @@ class Tick:
             raise Stop("not a factory workspace (`git config factory.workspace true` is unset)")
         if self.git("status", "--porcelain"):
             raise Stop("the workspace has uncommitted changes")
-        repo = self.forge.call("repo")
+        repo = self.forge.call("repo") or {}
         if repo.get("fork"):
             raise Stop("the workspace is a fork; this version runs only in the upstream repository")
+        if not repo.get("default_branch"):
+            raise Stop("the forge names no default branch")
         self.main = repo["default_branch"]
         self.git("fetch", "-q", "origin", self.main)
         policy, source = None, None
@@ -229,19 +258,26 @@ class Tick:
         if policy is None or not policy["enabled"]:
             return None
         self.policy, self.source = policy, source
-        self.login = self.forge.call("viewer")["login"]
-        if self.login in policy["maintainers"]:
-            raise Stop(f"the policy lists the factory's own account @{self.login} as a maintainer")
+        self.maintainers = {m.lower() for m in policy["maintainers"]}
+        login = (self.forge.call("viewer") or {}).get("login")
+        if not login:
+            raise Stop("the forge names no account for the factory (not logged in?)")
+        self.login = login.lower()
+        if self.login in self.maintainers:
+            raise Stop(f"the policy lists the factory's own account @{login} as a maintainer")
         return policy
 
-    def by_maintainer(self, number: int, event: str, label: str, after: str = "") -> bool:
-        """The last `event` on the pinned `label` was a maintainer's, later than `after` and than
-        the pin, so a label renamed or recreated into the factory's name never carries old events."""
+    def by_maintainer(self, number: int, event: str, label: str, after: str = "") -> Optional[datetime.datetime]:
+        """When the last `event` on the pinned `label` happened, if a maintainer made it later than
+        `after` and than the pin, so a label renamed or recreated into the factory's name never
+        carries old events. None otherwise."""
         pin = self.state["labels"][label]
         events = [e for e in self.forge.call("issue", "events", str(number))
                   if e.get("event") == event and e.get("label_id") == pin["id"]]
-        return (bool(events) and events[-1].get("actor") in self.policy["maintainers"]
-                and events[-1].get("created_at", "") > max(after, pin["at"]))
+        if not events or str(events[-1].get("actor", "")).lower() not in self.maintainers:
+            return None
+        at = when(events[-1].get("created_at"))
+        return at if at > max(when(after), when(pin["at"])) else None
 
     def pin_labels(self) -> None:
         """Create the factory's labels, pin their ids on first sight, and stop if one was replaced."""
@@ -267,38 +303,52 @@ class Tick:
         self.save()
 
     def fingerprint(self, issue: dict) -> str:
-        return hashlib.sha256(json.dumps([issue.get("title", ""), issue.get("body", "")]).encode()).hexdigest()
+        """The text a step reads: title, body, and comments by anyone but the maintainers and the
+        factory itself."""
+        trusted = self.maintainers | {self.login}
+        comments = [[c.get("author", ""), c.get("body", "")] for c in issue.get("comments") or []
+                    if str(c.get("author", "")).lower() not in trusted]
+        text = [issue.get("title", ""), issue.get("body", ""), comments]
+        return hashlib.sha256(json.dumps(text).encode()).hexdigest()
 
-    def still_admitted(self, number: int, item: dict) -> Optional[str]:
-        """Why the item may no longer run, or None."""
+    def still_admitted(self, number: int, item: dict) -> tuple[Optional[str], str]:
+        """Why the item may no longer run (or None), and the kind of reason."""
         issue = self.forge.call("issue", "view", str(number))
         if issue.get("state") != "open" and item["state"] == "resolving":
-            return "the issue is closed"
+            return "the issue is closed", ""
         if KIND not in issue.get("labels", []):
-            return f"the `{KIND}` label was removed"
+            return f"the `{KIND}` label was removed", ""
         if self.fingerprint(issue) != item.get("text"):
-            return "the issue's title or body changed after it was admitted; a maintainer reads it again"
-        return None
+            return ("the issue's title, body or comments changed after it was approved; a maintainer "
+                    "reads it again, and clearing this escalation approves the text as it is then"), "text"
+        return None, ""
 
-    def labels(self, number: int, add: list[str] = (), remove: list[str] = (), assign: bool = False) -> None:
+    def labels(self, number: int, add: list[str] = (), remove: list[str] = ()) -> None:
         args = ["issue", "edit", str(number)]
         args += [x for name in add for x in ("--add-label", name)]
         args += [x for name in remove for x in ("--remove-label", name)]
-        if assign:
-            args += [x for login in self.policy["maintainers"] for x in ("--add-assignee", login)]
         self.forge.call(*args)
 
-    def escalate(self, number: int, item: dict, reason: str, detail: str) -> None:
-        item["resume"], item["state"] = item["state"], "escalated"
-        item["escalated_at"] = now()
+    def escalate(self, number: int, item: dict, reason: str, detail: str, resume: Optional[str] = None,
+                 kind: str = "") -> None:
+        """`kind` "text" means the escalation is about changed text, so clearing it approves the text."""
+        item["resume"], item["state"] = resume or item["state"], "escalated"
+        item["escalated_at"], item["escalation"] = now(), kind
         self.save()
         mentions = " ".join(f"@{m}" for m in self.policy["maintainers"])
         self.forge.comment(number, f"The factory stopped on this issue ({reason}).\n\n{detail}\n\n"
-                                   f"{mentions}: remove the `{NEEDS_HUMAN}` label to let it retry this step.")
-        self.labels(number, add=[NEEDS_HUMAN], assign=True)
+                                   f"{mentions}: remove the `{NEEDS_HUMAN}` label to let it retry "
+                                   f"from `{item['resume']}`.")
+        self.labels(number, add=[NEEDS_HUMAN])
+        try:
+            self.forge.call("issue", "edit", str(number),
+                            *[x for m in self.policy["maintainers"] for x in ("--add-assignee", m)])
+        except Stop as exc:
+            self.notes.append(f"#{number}: could not assign the maintainers: {exc}")
         self.notes.append(f"#{number}: escalated ({reason}). {detail}")
 
     def tick(self) -> int:
+        self.load()
         if self.prepare() is None:
             print("The factory is disabled: no `## Factory` section with `enabled: yes` at upstream main.")
             return 0
@@ -326,7 +376,8 @@ class Tick:
                 continue
             if self.by_maintainer(int(n), "unlabeled", NEEDS_HUMAN, after=item.get("escalated_at", "")):
                 item["state"], item["runs"] = item.pop("resume"), 0
-                item["text"] = self.fingerprint(issue)
+                if item.get("escalation") == "text":
+                    item["text"] = self.fingerprint(issue)
                 self.notes.append(f"#{n}: a maintainer cleared the escalation; retrying `{item['state']}`.")
             else:
                 self.labels(int(n), add=[NEEDS_HUMAN])
@@ -342,7 +393,10 @@ class Tick:
                 item["state"], item["runs"] = "accepting", 0
                 self.notes.append(f"#{n}: PR #{item['pr']} was merged; acceptance check next.")
             elif pr.get("state") == "closed":
-                self.escalate(int(n), item, "needs-decision", f"PR #{item['pr']} was closed without merging.")
+                closed = item["pr"]
+                item["pr"] = None
+                self.escalate(int(n), item, "needs-decision", f"PR #{closed} was closed without merging.",
+                              resume="resolving")
             self.save()
 
     def admit(self) -> Optional[int]:
@@ -352,13 +406,23 @@ class Tick:
         issues = self.forge.call("issue", "list", "--label", KIND, "--state", "open", "--limit", "100")
         for issue in sorted(issues, key=lambda i: i["number"]):
             n = issue["number"]
-            if str(n) in self.state["items"] or not self.by_maintainer(n, "labeled", KIND):
+            if str(n) in self.state["items"]:
                 continue
-            text = self.fingerprint(self.forge.call("issue", "view", str(n)))
-            self.state["items"][str(n)] = {"state": "resolving", "runs": 0, "pr": None,
-                                           "admitted": self.today, "text": text}
+            labelled = self.by_maintainer(n, "labeled", KIND)
+            if labelled is None:
+                continue
+            full = self.forge.call("issue", "view", str(n))
+            item = {"state": "resolving", "runs": 0, "pr": None, "admitted": self.today,
+                    "text": self.fingerprint(full)}
+            self.state["items"][str(n)] = item
             self.state["admitted"][self.today] = self.state["admitted"].get(self.today, 0) + 1
             self.save()
+            if when(full.get("updated_at")) > labelled + datetime.timedelta(seconds=60):
+                # Edited, commented on or relabelled after the maintainer's label: the label may
+                # not cover what the issue says now.
+                self.escalate(n, item, "needs-decision", "The issue changed after a maintainer labelled it "
+                              f"`{KIND}`. Clearing this escalation approves its text as it is then.", kind="text")
+                return None
             self.notes.append(f"#{n}: admitted.")
             return n
         return None
@@ -367,9 +431,14 @@ class Tick:
         state = item["state"]
         prompt = (f"/coding:resolve-issue {number}" if state == "resolving"
                   else f"/coding:qa accept PR {item['pr']}")
-        why = self.still_admitted(number, item)
+        if item["runs"] >= self.policy["step-runs"]:
+            # Earlier runs of this step ended without a decision (no valid result, or a stop
+            # after it): never pay for another.
+            self.escalate(number, item, "cap-reached", f"`{prompt}` ran {item['runs']} times without finishing.")
+            return
+        why, kind = self.still_admitted(number, item)
         if why:
-            self.escalate(number, item, "needs-decision", f"The factory did not run `{prompt}`: {why}.")
+            self.escalate(number, item, "needs-decision", f"The factory did not run `{prompt}`: {why}.", kind=kind)
             return
         self.git("checkout", "-q", "--detach", f"origin/{self.main}")
         item["runs"] += 1
@@ -377,25 +446,41 @@ class Tick:
         block, cost = self.driver(prompt, state, self.policy["usd-per-step"], self.ws)
         spent = f" (cost {cost:.2f} USD)" if isinstance(cost, (int, float)) else ""
         self.notes.append(f"#{number}: ran `{prompt}`{spent}.")
-        if self.git("status", "--porcelain"):
-            self.escalate(number, item, "stop-condition", f"`{prompt}` left uncommitted changes in the workspace.")
+        dirty = bool(self.git("status", "--porcelain"))
+        self.decide(number, item, prompt, block)
+        if dirty:
+            if item["state"] != "escalated":
+                self.escalate(number, item, "stop-condition", f"`{prompt}` left uncommitted changes in the workspace.")
             raise Stop("the step left the workspace dirty; clean it by hand")
+
+    def decide(self, number: int, item: dict, prompt: str, block: Optional[dict]) -> None:
+        state = item["state"]
         if block is None:
             if item["runs"] >= self.policy["step-runs"]:
-                self.escalate(number, item, "not-run",
-                              f"`{prompt}` gave no valid result in {item['runs']} runs.")
+                self.escalate(number, item, "not-run", f"`{prompt}` gave no valid result in {item['runs']} runs.")
             else:
                 self.notes.append(f"#{number}: no valid result; it will run again next tick.")
             return
         verdict, summary = block["verdict"], block["summary"].strip()
-        if state == "resolving" and verdict == "PR-OPEN":
-            pr = self.opened_pr(number, block["artifacts"])
+        why, kind = self.still_admitted(number, item) if state == "resolving" else (None, "")
+        if why:
+            self.escalate(number, item, "needs-decision",
+                          f"`{prompt}` ended with {verdict}, but {why}.\n\n{summary}", kind=kind)
+        elif state == "resolving" and verdict in ("PR-OPEN", "MERGED"):
+            pr = self.verified_pr(number, block["artifacts"], merged=verdict == "MERGED")
             if pr is None:
                 self.escalate(number, item, "needs-decision",
-                              f"`{prompt}` said a PR is open but named none that closes this issue.\n\n{summary}")
+                              f"`{prompt}` ended with {verdict} but named no PR of the factory's that closes "
+                              f"this issue.\n\n{summary}")
                 return
-            item["state"], item["pr"] = "pr-open", pr
+            item["pr"], item["runs"] = pr, 0
+            item["state"] = "accepting" if verdict == "MERGED" else "pr-open"
             self.save()
+            if verdict == "MERGED":
+                self.forge.comment(number, f"PR #{pr} was merged during the step (the repository merges it "
+                                           f"itself); the factory checks it with `qa accept` next.\n\n{summary}")
+                self.notes.append(f"#{number}: PR #{pr} is already merged; acceptance check next.")
+                return
             self.forge.comment(number, f"The factory opened PR #{pr}. A person reviews and merges it; "
                                        f"the factory then checks the merged change with `qa accept`.\n\n{summary}")
             self.labels(number, add=[PR_OPEN])
@@ -410,18 +495,24 @@ class Tick:
             reason = block["escalate"] if block["escalate"] != "none" else "needs-decision"
             self.escalate(number, item, reason, f"`{prompt}` ended with {verdict}.\n\n{summary}")
 
-    def opened_pr(self, number: int, artifacts: list[str]) -> Optional[int]:
+    def verified_pr(self, number: int, artifacts: list[str], merged: bool) -> Optional[int]:
+        """The first `pr:N` artifact that is the factory's own PR closing this issue."""
         for artifact in artifacts:
             match = re.fullmatch(r"pr:#?(\d+)", artifact.strip())
             if not match:
                 continue
-            pr = self.forge.call("pr", "view", match.group(1))
-            if (pr.get("state") == "open" and pr.get("author") == self.login
+            try:
+                pr = self.forge.call("pr", "view", match.group(1))
+            except Stop:
+                continue  # a number the step made up
+            if (bool(pr.get("merged")) == merged and (merged or pr.get("state") == "open")
+                    and str(pr.get("author", "")).lower() == self.login
                     and number in (pr.get("closing_issues") or [])):
                 return int(match.group(1))
         return None
 
     def status(self) -> int:
+        self.load()
         if self.prepare() is None:
             print("The factory is disabled: no `## Factory` section with `enabled: yes` at upstream main.")
             return 0
@@ -442,22 +533,21 @@ def main(argv: list[str]) -> int:
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 64
     workspace = Path.cwd()
+    tick = None
     try:
         tick = Tick(workspace, Forge(workspace))
+        if argv[0] == "status":  # reads only, so it never waits for a running step
+            return tick.status()
+        with open(tick.dir / "lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Another tick is running in this workspace.")
+                return EXIT_BUSY
+            return tick.tick()
     except Stop as exc:
-        print(f"Stopped: {exc}")
+        print("\n".join([*(tick.notes if tick else []), f"Stopped: {exc}"]))
         return 1
-    with open(tick.dir / "lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("Another tick is running in this workspace.")
-            return EXIT_BUSY
-        try:
-            return tick.tick() if argv[0] == "tick" else tick.status()
-        except Stop as exc:
-            print("\n".join([*tick.notes, f"Stopped: {exc}"]))
-            return 1
 
 
 if __name__ == "__main__":

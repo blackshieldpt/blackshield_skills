@@ -2,8 +2,9 @@
 
 **Read this first.** Steps run as the factory's user with an unattended permission mode, and
 act on the issue's text and comments. Only a maintainer's `factory:fix` label admits an issue,
-and a later edit to its title or body stops it, but comments are not checked. Use the factory
-only where the people who can edit or comment on such an issue are trusted.
+and any later edit, or a comment from anyone but a maintainer, stops it until a maintainer
+clears the escalation (`SKILL.md`, Trust). Use the factory only where the people who can edit or
+comment on such an issue are known.
 
 ## Setup, once per repository
 
