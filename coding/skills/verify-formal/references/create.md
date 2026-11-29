@@ -47,7 +47,8 @@ differs).
 Create the disposable worktree:
 `git -c core.hooksPath=/dev/null worktree add --detach <scratchpad>/verify-formal-<run id> HEAD`.
 Every `git worktree add` here, and in `check.sh`, disables hooks the same way. Remove the
-worktree with `git worktree remove --force` after step 12, and on any earlier exit.
+worktree with `git worktree remove --force` after step 12 (or when steps 10-12 are skipped),
+before step 13, and on any earlier exit.
 
 - Names: `<area>` is lower-case words with hyphens (`refresh-rotation`), `<area_snake>` uses
   underscores (for Go files), and the TLA+ module is CamelCase (`RefreshRotation`), because the
@@ -74,7 +75,8 @@ state count and TLC's `Error:` line. TLC's output decides, not only its exit cod
   `Assert`. A deadlock is a result only when the code can really stop there; otherwise a `Done`
   action is missing.
 - **NOT RUN**, with the reason: exit 69, exit 152 (state space too large), 153 (out of memory or
-  disk), a signal, or the host's timeout. Never shrink a bound to get past it.
+  disk), a signal (128 plus the signal number, other than TLC's own 150 to 153), or the host's
+  timeout. Never shrink a bound to get past it.
 - **Stop the run**: exit 65 (jar checksum).
 - **A broken model or cfg**, never a result: any other non-zero exit, such as a parse error or
   exit 75. Fix it from TLC's message and run again.
@@ -138,25 +140,32 @@ It fails as soon as the code it describes has moved, so a stale model is never t
 1. It holds each covered file with its blob id at the sync commit. If `git hash-object` of a
    covered file differs, it prints `<file>: changed since <sync commit>` and exits 1.
 2. For each identifier in the model map's Guarded state column, it holds the sorted list of
-   tracked files that mention it at the sync commit (`git grep --no-color -l -F -e <identifier>`,
-   excluding `verification/`, the verify skill and the fuzz test file). The same search on the
-   working tree must give the same list, or it prints `<identifier>: files changed since <sync
-   commit>` and exits 1. Every file in that list is also a covered file.
+   tracked files that mention it at the sync commit:
+   `git grep --no-color -l -F -e <identifier> <sync commit> -- . ':(exclude)verification/'
+   ':(exclude)<verify skill dir>' ':(exclude)<fuzz test file>'`, with each line's
+   `<sync commit>:` prefix removed. Before running any check, it repeats that search on the
+   working tree, with the same options and pathspecs and no revision. A different list prints
+   `<identifier>: files changed since <sync commit>` and exits 1. Every file in the list is also a
+   covered file.
 3. It runs each check and prints `<check>: expected <x>, got <y>`, where `<y>` is `holds`,
    `violated` or `not-run`.
 4. It exits 1 on any mismatch, 69 when a check did not run and none mismatched, and 0 otherwise.
 
 How it reads each result:
 
-- TLA+: `violated` only on exit 11 to 14 with TLC's violation line for that cfg's one property;
-  `holds` only on exit 0; anything else is `not-run`.
+- TLA+: `violated` on exit 11 to 14 with TLC's violation line for that cfg's one property
+  (`Invariant <Name> is violated`, `Action property <Name> is violated`, `Temporal properties
+  were violated` when it is the cfg's only `PROPERTY`, or `Deadlock reached` when the cfg checks
+  deadlock and names no other property). Any other exit from 11 to 14, such as another
+  property's violation or an unexpected deadlock, is a mismatch. `holds` only on exit 0. Anything
+  else is `not-run`.
 - Go fuzz: `violated` only on a `--- FAIL: Fuzz` line; `holds` only on exit 0 with an `ok` line
   and a last `fuzz: elapsed:` line with a non-zero `execs:`; "no fuzz tests to fuzz" or anything
   else is `not-run`.
 - Fuzz checks run with `GOPROXY=off` in a temporary worktree (`mktemp -d`, hooks off, removed on
   exit), after copying in the checkout's covered files and the fuzz test file.
 - An expected fuzz violation keeps its failing input under `verification/<area>/fuzz/FuzzX/`.
-  `check.sh` copies it into the temporary worktree's `testdata/fuzz/FuzzX/` and runs with
+  `check.sh` copies it into the temporary worktree's `<pkg>/testdata/fuzz/FuzzX/` and runs with
   `-parallel 1`, and matches only on "failure while testing seed corpus entry: FuzzX/<file>".
   The fuzz target never calls `Skip`.
 
@@ -168,7 +177,9 @@ is self-contained: it cites no rule number or file of this plugin. Sections:
 
 - **Promise**: the plain sentences and the intent source behind each.
 - **Run**: `sh verification/<area>/check.sh` first, then one command per check with its expected
-  result and run time. TLA+:
+  result and run time. An expected violation carries its FINDING or UNDECIDED reference and the
+  words "expected until fixed or decided", so a cold reader can tell a known bug from intended
+  behaviour. TLA+:
   `sh verification/<area>/run.sh verification/<area>/<Module>.tla verification/<area>/<Name>.cfg`
   (Java 11+, `TLA2TOOLS_JAR`). Go: `GOPROXY=off go test -run '^$' -fuzz '^FuzzX$' -fuzztime <d>
   ./<pkg>`, in a throwaway worktree.
@@ -205,7 +216,9 @@ fixed, not handed over.
 - Ignored by the repository's `.gitignore`: ask whether to change it (Hard rule 1). Under an
   ignored parent, the parent's pattern becomes `<dir>/*`, then `!<dir>/skills/`. Re-check.
 - Ignored only by the user's global excludes or `.git/info/exclude`: say so and let the user
-  decide.
+  decide. A negation in `.gitignore` overrides both, only with their yes; under an excluded
+  parent it must re-include the parent (`!<dir>/`, then `<dir>/*`, then `!<dir>/skills/`).
+- When re-checking, a printed pattern that starts with `!` means the path is not ignored.
 - List each deliverable path that already exists, and each file in the checkout's
   `verification/<area>/` the new deliverable lacks. If there are any, show the diff, name what
   would be removed, and ask.
@@ -224,8 +237,10 @@ Lead with the overall result (SKILL.md "Report"). Then:
 - the refuter's claims and what each changed, or "unvetted";
 - the files written and where, what is not covered, and the run commands;
 - the line to add to the project's `## QA` section, printed and never written by this skill:
-  `- formal: sh verification/<area>/check.sh`. `qa main` reads it by exit status: 0 passes, 69
-  is NOT RUN, anything else is a failure. When a `formal` line already exists, print one that
+  `- formal: sh verification/<area>/check.sh`, for the `## QA` section `qa` reads (the first of
+  `CLAUDE.md`, `AGENTS.md` and the `qa-rules` skill that declares a command, or a new section in
+  `CLAUDE.md`). `qa main` reads it by exit status: 0 passes; 69, a signal or a timeout is NOT
+  RUN; anything else is a failure, unless `qa`'s `setup` changed tracked files. When a `formal` line already exists, print one that
   runs every area's `check.sh` and exits with the worst status (a failure, then 69, then 0):
   `- formal: r=0; for c in verification/<a>/check.sh verification/<b>/check.sh; do sh "$c"; e=$?; [ "$e" = 0 ] || case $r in 0|69) r=$e;; esac; done; exit $r`;
 - the offer to hand each FINDING and UNDECIDED to `coding:file-issue`.
