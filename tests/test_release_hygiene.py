@@ -155,6 +155,17 @@ class ReleaseHygieneTests(unittest.TestCase):
             f"no CI step runs the audit script tests: {commands}",
         )
 
+    def test_ci_workflow_runs_factory_tests(self) -> None:
+        commands = workflow_runs()
+        self.assertTrue(
+            any(
+                "python3 -m unittest discover -s "
+                "coding/skills/factory/scripts" in command
+                for command in commands
+            ),
+            f"no CI step runs the factory engine tests: {commands}",
+        )
+
     def test_dead_openai_manifest_is_gone(self) -> None:
         self.assertFalse(
             OPENAI_MANIFEST.exists(),
@@ -236,50 +247,94 @@ class ReleaseHygieneTests(unittest.TestCase):
         coding_manifest = json.loads(read(PLUGIN_MANIFESTS["coding"]))
         self.assertEqual(
             coding_manifest["version"],
-            "0.20.2",
+            "0.35.2",
             "coding plugin version changed; update the release with the tests",
         )
         review = REPO_ROOT / "coding" / "skills" / "review" / "SKILL.md"
         self.assertEqual(
             frontmatter(review).get("version"),
-            "0.8.1",
+            "0.9.1",
             "review version changed; update the release with the tests",
         )
         reconcile = REPO_ROOT / "coding" / "skills" / "reconcile-plans" / "SKILL.md"
         self.assertEqual(
             frontmatter(reconcile).get("version"),
-            "0.3.0",
+            "0.4.0",
             "reconcile-plans version changed; update the release with the tests",
         )
         improve = REPO_ROOT / "coding" / "skills" / "improve" / "SKILL.md"
         self.assertEqual(
             frontmatter(improve).get("version"),
-            "0.4.0",
+            "0.5.1",
             "improve version changed; update the release with the tests",
         )
         file_issue = REPO_ROOT / "coding" / "skills" / "file-issue" / "SKILL.md"
         self.assertEqual(
             frontmatter(file_issue).get("version"),
-            "0.7.0",
+            "0.8.2",
             "file-issue version changed; update the release with the tests",
         )
         resolve_issue = REPO_ROOT / "coding" / "skills" / "resolve-issue" / "SKILL.md"
         self.assertEqual(
             frontmatter(resolve_issue).get("version"),
-            "0.12.1",
+            "0.13.0",
             "resolve-issue version changed; update the release with the tests",
         )
         execute_plan = REPO_ROOT / "coding" / "skills" / "execute-plan" / "SKILL.md"
         self.assertEqual(
             frontmatter(execute_plan).get("version"),
-            "0.2.0",
+            "0.3.0",
             "execute-plan version changed; update the release with the tests",
         )
+        qa = REPO_ROOT / "coding" / "skills" / "qa" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(qa).get("version"),
+            "0.5.3",
+            "qa version changed; update the release with the tests",
+        )
+        verify_formal = REPO_ROOT / "coding" / "skills" / "verify-formal" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(verify_formal).get("version"),
+            "0.1.3",
+            "verify-formal version changed; update the release with the tests",
+        )
+        audit = REPO_ROOT / "coding" / "skills" / "audit-codebase-security" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(audit).get("version"),
+            "0.3.1",
+            "audit-codebase-security version changed; update the release with the tests",
+        )
+        review_plan = REPO_ROOT / "coding" / "skills" / "review-plan" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(review_plan).get("version"),
+            "0.3.0",
+            "review-plan version changed; update the release with the tests",
+        )
+        factory = REPO_ROOT / "coding" / "skills" / "factory" / "SKILL.md"
+        self.assertEqual(
+            frontmatter(factory).get("version"),
+            "0.6.3",
+            "factory version changed; update the release with the tests",
+        )
+
+    def test_marketplace_descriptions_match_manifests(self) -> None:
+        marketplace = json.loads(read(REPO_ROOT / ".claude-plugin" / "marketplace.json"))
+        entries = {entry["name"]: entry for entry in marketplace["plugins"]}
+        for plugin, path in PLUGIN_MANIFESTS.items():
+            with self.subTest(plugin=plugin):
+                self.assertIn(plugin, entries)
+                self.assertEqual(
+                    entries[plugin].get("description"), json.loads(read(path))["description"]
+                )
 
     def test_license_scope_is_present(self) -> None:
         self.assertIn(
             "coding/skills/improve, review-plan, execute-plan and reconcile-plans are "
             "adapted from shadcn/improve",
+            normalized(read(LICENSE)),
+        )
+        self.assertIn(
+            "coding/skills/verify-formal is adapted from cursor/plugins pstack",
             normalized(read(LICENSE)),
         )
         text = read(README)
@@ -290,6 +345,7 @@ class ReleaseHygieneTests(unittest.TestCase):
             "coding/skills/improve, review-plan, execute-plan and reconcile-plans are adapted",
             body,
         )
+        self.assertIn("coding/skills/verify-formal is adapted from", body)
         self.assertIn("the other skills are blackshield's own work", body)
         self.assertNotIn("original notice is retained", body)
 

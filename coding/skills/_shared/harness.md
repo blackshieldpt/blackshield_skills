@@ -72,3 +72,7 @@ A skill's "scratchpad directory" is the host's per-session scratch directory
 when it has one (Claude Code does). Otherwise create one outside the repository
 with `mktemp -d`, use that one path for the whole run, record it in the report,
 and remove it when done.
+
+## Result block
+
+Every coding skill's final report carries the result block defined in `result-contract.md` in this directory, placed as its rule 1 says.

@@ -23,5 +23,12 @@ jobs:
       - name: resolve-issue helper selftest (stock macOS bash 3.2 and BSD tools)
         if: runner.os == 'macOS'
         run: PATH="/bin:/usr/bin:$PATH" /bin/bash coding/skills/resolve-issue/scripts/selftest.sh
+      - name: verify-formal TLC selftest
+        run: bash coding/skills/verify-formal/scripts/selftest.sh
+      - name: verify-formal TLC selftest (stock macOS bash 3.2 and BSD tools)
+        if: runner.os == 'macOS'
+        run: PATH="/bin:/usr/bin:$PATH" /bin/bash coding/skills/verify-formal/scripts/selftest.sh
       - name: Audit script tests
         run: python3 -m unittest discover -s coding/skills/audit-codebase-security/scripts -p 'test_*.py' -v
+      - name: Factory engine tests
+        run: python3 -m unittest discover -s coding/skills/factory/scripts -p 'test_*.py' -v

@@ -1,7 +1,7 @@
 ---
 name: reconcile-plans
 description: "This skill should be used when the user asks to \"reconcile the plans\", \"update the plan backlog\", \"what's the status of the plans\", \"which plans are done\", \"refresh the plans\", or \"what can be executed next\" — plans written by coding:improve under plans/ (or advisor-plans/). It processes what happened since the last session: verifies DONE plans (merged or approved-but-unintegrated), investigates BLOCKED ones, flags stale IN PROGRESS, refreshes drifted TODOs, retires findings fixed independently, and reports audit-coverage gaps. Never edits source code. Not for running a new audit (coding:improve) or executing a plan (coding:execute-plan)."
-version: 0.3.0
+version: 0.4.0
 ---
 
 <!-- Adapted from shadcn/improve (MIT, see ../improve/LICENSE.md). -->
@@ -59,3 +59,11 @@ unintegrated, what's **unpushed** (merged only on the local default branch),
 `review-merged` (`coding:execute-plan`) has run on anything that stacked, and what is
 executable right now. State it plainly; "nothing is executable" or "retire this plan" is a
 valid outcome.
+
+Read `<base directory>/../_shared/result-contract.md` before writing any final report, a
+stop included; the final report carries the result block it defines, placed as its rule 1
+says. `${CLAUDE_PLUGIN_ROOT}/skills/_shared/result-contract.md` is a Claude-only fallback.
+A run that ends on a question for which this skill's row in that file names no verdict
+prints `STOPPED` with `escalate: needs-decision`. Its `mode` is `-`. Its `verdict` is one
+of `RECONCILED`, `STOPPED`. Its `artifacts` use `plan:`. Its `kind` is `-`. Its `severity`
+is `-`. Its `escalate` follows this skill's row in that file.
