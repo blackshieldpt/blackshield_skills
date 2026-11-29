@@ -1,0 +1,55 @@
+---
+name: factory
+description: "This skill should be used when the user or a scheduled routine asks to \"run the factory tick\", \"advance the software factory\", \"show the factory status\", or \"what is the factory working on\" in a repository whose CLAUDE.md or AGENTS.md has a `## Factory` section. `tick` takes one maintainer-labelled issue one step through resolve-issue and qa accept, opens pull requests and never merges; `status` only reads. Not for fixing one issue by hand (coding:resolve-issue), executing a plan (coding:execute-plan), checking a merged change (coding:qa), or a repository without a `## Factory` section."
+version: 0.7.0
+argument-hint: "tick | status"
+---
+
+# Software factory: one issue, one step per tick
+
+The factory works through issues a maintainer labelled `factory:fix`. For each one it runs
+`coding:resolve-issue` until a pull request is open, waits for a person to merge it, then runs
+`coding:qa accept` on the merged change. It never merges and never deploys. Anything it cannot
+decide goes back to a maintainer.
+
+## Running it
+
+`$E` is `scripts/factory.py` under this skill's base directory, as an absolute path. Run it from
+the factory workspace (`references/runtime.md`):
+
+- `python3 -I "$E" status`: list the items and their states. Reads only.
+- `python3 -I "$E" tick`: one tick. Normally a host timer runs this; run it by hand only when
+  the user asks.
+
+With no argument, run `status`. Print the engine's output as it is: it is already written for a
+person. Never run a coding skill, change a label or comment yourself from this skill.
+
+## What a tick does
+
+1. Checks the workspace (a clone marked `git config factory.workspace true`, no uncommitted
+   changes) and reads the `## Factory` policy at upstream main (`references/policy.md`).
+   Without an enabled policy it does nothing.
+2. Clears an escalation when a maintainer removed `factory:needs-human` after it was added.
+3. Notices pull requests a person merged (acceptance comes next) or closed (escalates).
+4. Runs at most one step: an item already working, or else the oldest open issue whose
+   `factory:fix` label a maintainer added, within today's `items-per-day` budget.
+
+| State | Step | Next |
+|---|---|---|
+| `resolving` | `/coding:resolve-issue N` | PR open: `pr-open`. Anything else: escalated |
+| `pr-open` | none; a person reviews and merges | merged: `accepting`. Closed: escalated |
+| `accepting` | `/coding:qa accept PR M` | ACCEPT: `done`. Anything else: escalated |
+
+Each step runs as `claude -p --json-schema`, with `usd-per-step` as its budget. The engine
+decides only from that structured result, the forge's labels and label events, and the policy,
+never from issue or pull request text. A step with no valid result runs again on the next tick,
+up to `step-runs` times, then escalates.
+
+**Escalation** adds `factory:needs-human`, assigns the maintainers and comments with the step,
+its verdict and its summary. Removing the label retries the step.
+
+## Trust
+
+Steps run as the engine's own user with an unattended permission mode, so they act on whatever
+the issue says. That is why only a maintainer's label admits an issue. Use the factory only on
+repositories where every maintainer-labelled issue is trusted text.

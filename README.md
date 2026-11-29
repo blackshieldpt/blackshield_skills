@@ -100,6 +100,18 @@ ready-to-copy example.
   *Triggers:* "model-check this race", "can these two requests interleave badly", "is this worth
   formal verification".
 
+#### Software factory
+
+- **`factory`** works through issues a maintainer labelled `factory:fix`, one step per tick from
+  a host timer: `resolve-issue` until a pull request is open, then, after a person merges it,
+  `qa accept` on the merged change. It opens pull requests and never merges or deploys; anything
+  it cannot decide is labelled `factory:needs-human` and assigned to a maintainer. Each step
+  runs as `claude -p --json-schema`, so the other skills are unchanged. A repository opts in
+  with a `## Factory` section (`skills/factory/references/policy.md`); host setup is in
+  `skills/factory/references/runtime.md`. After editing the engine, run
+  `python3 -m unittest discover -s coding/skills/factory/scripts -p 'test_*.py'`.
+  *Triggers:* "run the factory tick", "show the factory status".
+
 #### Planning
 
 `improve` writes plans; the other three critique, execute and track them. All four share
@@ -231,7 +243,7 @@ which has no evals:
 claude plugin eval ./<plugin> --no-publish --trust-plugin
 ```
 
-- A full coding suite is 39 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
+- A full coding suite is 41 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
   case. Use `--case <glob>` or `--runs 1` while iterating.
 - Cases with a `context.scaffold_script` need `--scaffold`. Without it the fixture is not
   placed and the case is a false negative.
