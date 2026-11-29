@@ -25,7 +25,8 @@ SKILL = SKILL_DIR / "SKILL.md"
 REFS = SKILL_DIR / "references"
 FILE_ISSUE = REPO_ROOT / "coding" / "skills" / "file-issue" / "SKILL.md"
 
-NEW_SENTENCE = "Spawn no subagents beyond these and the review skills named in phase 6"
+NEW_SENTENCE = ("Spawn no subagents beyond these, the phase 6 review runners and the subagents their "
+                "review skills dispatch")
 OLD_SENTENCE = "Spawn no other subagents except the review skills named in phase 6"
 
 
@@ -672,6 +673,13 @@ class NestedReportTest(unittest.TestCase):
         self.assertIn("Each ends with its own report and verdict: that is input to this phase, "
                       "not the end of this run.", phase6)
         self.assertIn("never return this skill's result after a review skill's report", phase6)
+
+    def test_each_review_skill_runs_in_a_review_runner(self) -> None:
+        phase6 = normalise(section(read(SKILL), "## 6. Adversarial review", "## 7. PR, then merge"))
+        self.assertIn("Run each one inside its own **review runner**", phase6)
+        self.assertIn("whose brief is to invoke that one skill with those arguments and return its "
+                      "report verbatim", phase6)
+        self.assertIn("under `claude -p` a reply with no tool call ends the run", phase6)
 
     def test_the_adversarial_reviewer_runs_in_the_foreground(self) -> None:
         phase6 = normalise(section(read(SKILL), "## 6. Adversarial review", "## 7. PR, then merge"))

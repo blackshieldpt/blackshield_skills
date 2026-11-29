@@ -520,6 +520,52 @@ class DriveTest(unittest.TestCase):
         self.assertIn("`/security-review`", rule)
         self.assertIn("never return while a subagent you started is still working", rule)
 
+    def run_twice(self, first: dict, resumed: Optional[dict]):
+        """drive() against a `claude` that answers `first`, then `resumed` to a `--resume` call.
+        Returns (result, the argument list of each call)."""
+        with tempfile.TemporaryDirectory() as keep:
+            k = Path(keep)
+            (k / "first").write_text(json.dumps(first))
+            (k / "resumed").write_text(json.dumps(resumed) if resumed is not None else "not json")
+            result = self.run_with(
+                f"printf '%s\\n' \"$@\" >> {k}/log; echo ---- >> {k}/log\n"
+                f"case \" $* \" in *\" --resume \"*) cat {k}/resumed;; *) cat {k}/first;; esac")
+            calls = [c.strip("\n").split("\n") for c in (k / "log").read_text().split("----\n") if c.strip()]
+        return result, calls
+
+    def test_a_stopped_step_is_resumed_once_in_its_session(self):
+        first = {"total_cost_usd": 0.25, "session_id": "s-1", "structured_output": block("STOPPED", escalate="not-run")}
+        resumed = {"total_cost_usd": 0.5, "session_id": "s-1", "structured_output": block("REJECT")}
+        result, calls = self.run_twice(first, resumed)
+        self.assertEqual(result, (block("REJECT"), 0.75))
+        self.assertEqual(len(calls), 2)
+        again = calls[1]
+        self.assertEqual(again[again.index("--resume") + 1], "s-1")
+        self.assertEqual(again[again.index("-p") + 1], factory.RESUME_PROMPT)
+        self.assertEqual(again[again.index("--max-budget-usd") + 1], "0.75")
+        self.assertEqual(again[again.index("--append-system-prompt") + 1], factory.STEP_RULE)
+
+    def test_a_resume_that_stops_again_is_not_resumed_again(self):
+        stopped = {"total_cost_usd": 0.25, "session_id": "s-1", "structured_output": block("STOPPED")}
+        result, calls = self.run_twice(stopped, stopped)
+        self.assertEqual(result, (block("STOPPED"), 0.5))
+        self.assertEqual(len(calls), 2)
+
+    def test_a_resume_with_no_result_keeps_the_first(self):
+        first = {"total_cost_usd": 0.25, "session_id": "s-1", "structured_output": block("STOPPED")}
+        result, calls = self.run_twice(first, None)
+        self.assertEqual(result, (block("STOPPED"), 0.25))
+        self.assertEqual(len(calls), 2)
+
+    def test_no_resume_without_a_session_spent_budget_or_a_stop(self):
+        cases = [{"total_cost_usd": 0.25, "structured_output": block("STOPPED")},
+                 {"total_cost_usd": 1.0, "session_id": "s-1", "structured_output": block("STOPPED")},
+                 {"total_cost_usd": 0.25, "session_id": "s-1", "structured_output": block("ACCEPT")}]
+        for first in cases:
+            result, calls = self.run_twice(first, {"structured_output": block("REJECT")})
+            self.assertEqual(len(calls), 1, first)
+            self.assertEqual(result[0], first["structured_output"])
+
     def test_reads_verbose_output(self):
         out = json.dumps([{"type": "system"}, {"type": "result", "total_cost_usd": 0.5,
                                                 "structured_output": block("REJECT")}])
