@@ -442,6 +442,9 @@ class CompatibilityDocsTest(unittest.TestCase):
             "coding/skills/resolve-issue/references/pr-and-merge.md",
             "coding/skills/resolve-issue/references/review.md",
             "coding/skills/resolve-issue/references/second-attempt.md",
+            "coding/skills/qa/SKILL.md",
+            "coding/skills/qa/references/acceptance.md",
+            "coding/skills/qa/references/post-merge.md",
         }
         for rel in sorted(allowed):
             with self.subTest(allowed=rel):

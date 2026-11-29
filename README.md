@@ -78,6 +78,19 @@ ready-to-copy example.
   `python3 -m unittest discover -s coding/skills/audit-codebase-security/scripts -p 'test_*.py'`.
   *Triggers:* "find vulnerabilities", "security audit".
 
+#### QA
+
+- **`qa`** checks code that has already merged, by running it. `accept <issue N | PR N | plan N>`
+  writes acceptance criteria from the issue, PR or plan (never the diff), starts the app from a
+  fresh worktree of the merged commit, exercises each criterion, and has a fresh-context refuter
+  attack every pass. `main` runs the declared suites on the default branch, separates flaky tests
+  from real failures and bisects the merge that broke a test. `gate` decides whether the default
+  branch is fit to release, and `gate deploy` deploys it to staging with a rollback. It runs only
+  commands the repository declares in a `## QA` section (`skills/qa/SKILL.md` lists them), never
+  edits code, merges or pushes, and `--file` hands failures to `file-issue` for your yes.
+  *Triggers:* "check that issue N works now that it is merged", "which merge broke main", "is main
+  ready to release".
+
 #### Planning
 
 `improve` writes plans; the other three critique, execute and track them. All four share
@@ -209,7 +222,7 @@ which has no evals:
 claude plugin eval ./<plugin> --no-publish --trust-plugin
 ```
 
-- A full coding suite is 32 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
+- A full coding suite is 37 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
   case. Use `--case <glob>` or `--runs 1` while iterating.
 - Cases with a `context.scaffold_script` need `--scaffold`. Without it the fixture is not
   placed and the case is a false negative.
