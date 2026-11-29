@@ -48,15 +48,18 @@ class FakeForge:
         self.prs: dict[int, dict] = {}
         self.comments: list[tuple[int, str]] = []
         self.edits: list[list[str]] = []
+        self.label_ids: dict[str, str] = {"bug": "L_bug", **{k: f"L_{k}" for k in factory.LABELS}}
 
-    def issue(self, n: int, labelled_by: str = "maint") -> None:
-        self.issues[n] = {"number": n, "labels": [factory.KIND], "state": "open"}
-        self.events[n] = [{"event": "labeled", "label": factory.KIND, "actor": labelled_by,
-                           "created_at": "2026-01-01T00:00:00Z"}]
+    def issue(self, n: int, labelled_by: str = "maint", at: str = "2999-01-01T00:00:00Z") -> None:
+        self.issues[n] = {"number": n, "labels": [factory.KIND], "state": "open",
+                          "title": f"issue {n}", "body": "do the thing"}
+        self.events[n] = [{"event": "labeled", "label": factory.KIND, "label_id": self.label_ids.get(factory.KIND),
+                           "actor": labelled_by, "created_at": at}]
 
-    def unlabel(self, n: int, label: str, actor: str, at: str = "2999-01-01T00:00:00Z") -> None:
+    def unlabel(self, n: int, label: str, actor: str, at: str = "2999-01-02T00:00:00Z") -> None:
         self.issues[n]["labels"].remove(label)
-        self.events[n].append({"event": "unlabeled", "label": label, "actor": actor, "created_at": at})
+        self.events[n].append({"event": "unlabeled", "label": label, "label_id": self.label_ids[label],
+                               "actor": actor, "created_at": at})
 
     def comment(self, n: int, body: str) -> None:
         self.comments.append((n, body))
@@ -81,7 +84,10 @@ class FakeForge:
                 if flag == "--remove-label" and value in labels:
                     labels.remove(value)
             return {}
+        if args[:2] == ("label", "list"):
+            return [{"name": k, "id": v} for k, v in self.label_ids.items()]
         if args[:2] == ("label", "create"):
+            self.label_ids.setdefault(args[2], f"L_{args[2]}")
             return {}
         if args[:2] == ("pr", "view"):
             return self.prs[int(args[2])]
@@ -131,7 +137,7 @@ class PolicyTest(unittest.TestCase):
             self.assertIn(message, str(caught.exception))
 
 
-class TickTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.ws = workspace(Path(self.tmp.name))
@@ -148,6 +154,8 @@ class TickTest(unittest.TestCase):
     def item(self, n: int) -> dict:
         return Tick(self.ws, self.forge).state["items"][str(n)]
 
+
+class TickTest(Base):
     def test_full_path_to_done(self):
         self.forge.issue(7)
         self.forge.prs[12] = {"state": "open", "author": "bot", "closing_issues": [7], "merged": False}
@@ -234,11 +242,45 @@ class TickTest(unittest.TestCase):
         self.forge.issue(7)
         self.forge.prs[12] = {"state": "closed", "author": "bot", "closing_issues": [7], "merged": True}
         tick = Tick(self.ws, self.forge, Driver(block("REJECT", escalate="none")))
-        tick.state["items"]["7"] = {"state": "accepting", "runs": 0, "pr": 12}
+        tick.state["items"]["7"] = {"state": "accepting", "runs": 0, "pr": 12,
+                                    "text": tick.fingerprint(self.forge.issues[7])}
         tick.save()
         tick.tick()
         self.assertEqual(self.item(7)["state"], "escalated")
         self.assertIn("ended with REJECT", self.forge.comments[-1][1])
+
+
+class TrustTest(Base):
+    def test_old_events_on_a_renamed_label_do_not_admit(self):
+        self.forge.issue(4, at="2020-01-01T00:00:00Z")
+        driver = Driver()
+        self.tick(driver)
+        self.assertEqual(driver.prompts, [], "a maintainer event older than the pin never counts")
+
+    def test_a_replaced_label_stops_the_tick(self):
+        self.tick(Driver())
+        self.forge.label_ids[factory.KIND] = "L_other"
+        with self.assertRaises(Stop) as caught:
+            self.tick(Driver())
+        self.assertIn("deleted or replaced", str(caught.exception))
+
+    def test_an_edited_issue_does_not_run_again(self):
+        self.forge.issue(7)
+        driver = Driver(None, block("PR-OPEN", "pr:12"))
+        self.tick(driver)
+        self.forge.issues[7]["body"] = "now do something else"
+        self.tick(driver)
+        self.assertEqual(len(driver.prompts), 1)
+        self.assertEqual(self.item(7)["state"], "escalated")
+        self.assertIn("title or body changed", self.forge.comments[-1][1])
+
+    def test_a_removed_kind_label_stops_the_item(self):
+        self.forge.issue(7)
+        driver = Driver(None)
+        self.tick(driver)
+        self.forge.unlabel(7, factory.KIND, "maint")
+        self.tick(driver)
+        self.assertEqual(self.item(7)["state"], "escalated")
 
 
 class GuardTest(unittest.TestCase):

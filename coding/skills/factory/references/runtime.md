@@ -1,8 +1,9 @@
 # Running the factory on a host
 
 **Read this first.** Steps run as the factory's user with an unattended permission mode, and
-act on the issue's text. Only a maintainer's `factory:fix` label admits an issue, so use the
-factory only where every maintainer-labelled issue is trusted.
+act on the issue's text and comments. Only a maintainer's `factory:fix` label admits an issue,
+and a later edit to its title or body stops it, but comments are not checked. Use the factory
+only where the people who can edit or comment on such an issue are trusted.
 
 ## Setup, once per repository
 
@@ -57,5 +58,8 @@ stopped; the output says why.
 - "uncommitted changes": a step left files in the workspace. Look, then `git stash` or
   `git checkout -- .`, and remove the `factory:needs-human` label on the item it names.
 - "policy … is invalid": fix the `## Factory` section on main.
+- "label … was deleted or replaced": someone changed a factory label. Find out who and why, then
+  remove that label's entry under `labels` in the state file; the next tick pins it again, and
+  only label events after that count.
 - Item state lives in `.git/factory/state.json` in the workspace. Deleting an item's entry makes
   the factory treat the issue as new.

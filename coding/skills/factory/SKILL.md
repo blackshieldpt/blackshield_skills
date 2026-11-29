@@ -51,5 +51,15 @@ its verdict and its summary. Removing the label retries the step.
 ## Trust
 
 Steps run as the engine's own user with an unattended permission mode, so they act on whatever
-the issue says. That is why only a maintainer's label admits an issue. Use the factory only on
-repositories where every maintainer-labelled issue is trusted text.
+the issue says. The engine therefore guards who approved which text:
+
+- On its first tick it pins the ids of its four labels. Only label events on those ids, made by
+  a maintainer after the pin, count. A label renamed or recreated into a factory name stops the
+  tick.
+- It records the issue's title and body when it admits the issue. Before every step it checks the
+  issue still has `factory:fix`, is still open (for `resolve-issue`), and has the same text.
+  Otherwise it escalates; clearing that escalation approves the current text.
+
+What it cannot see: an edit made between the maintainer's label and the next tick, and comments,
+which `resolve-issue` also reads. Use the factory only on repositories where the people who can
+edit or comment on a maintainer-labelled issue are trusted.

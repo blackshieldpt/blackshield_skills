@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -234,17 +235,52 @@ class Tick:
         return policy
 
     def by_maintainer(self, number: int, event: str, label: str, after: str = "") -> bool:
-        """The last `event` on `label` was a maintainer's, and later than `after`."""
+        """The last `event` on the pinned `label` was a maintainer's, later than `after` and than
+        the pin, so a label renamed or recreated into the factory's name never carries old events."""
+        pin = self.state["labels"][label]
         events = [e for e in self.forge.call("issue", "events", str(number))
-                  if e.get("event") == event and e.get("label") == label]
+                  if e.get("event") == event and e.get("label_id") == pin["id"]]
         return (bool(events) and events[-1].get("actor") in self.policy["maintainers"]
-                and events[-1].get("created_at", "") > after)
+                and events[-1].get("created_at", "") > max(after, pin["at"]))
+
+    def pin_labels(self) -> None:
+        """Create the factory's labels, pin their ids on first sight, and stop if one was replaced."""
+        pins = self.state.setdefault("labels", {})
+        current = {}
+        for _ in range(2):
+            current = {l["name"]: l.get("id", "") for l in self.forge.call("label", "list", "--limit", "1000")}
+            missing = [name for name in LABELS if name not in current]
+            if not missing:
+                break
+            for name in missing:
+                description, color = LABELS[name]
+                self.forge.call("label", "create", name, "--description", description, "--color", color,
+                                "--if-not-exists")
+        for name in LABELS:
+            if not current.get(name):
+                raise Stop(f"label `{name}` has no id on the forge")
+            if name not in pins:
+                pins[name] = {"id": current[name], "at": now()}
+            elif pins[name]["id"] != current[name]:
+                raise Stop(f"label `{name}` was deleted or replaced since the factory pinned it; "
+                           f"a person checks why, then removes its entry under `labels` in state.json")
+        self.save()
+
+    def fingerprint(self, issue: dict) -> str:
+        return hashlib.sha256(json.dumps([issue.get("title", ""), issue.get("body", "")]).encode()).hexdigest()
+
+    def still_admitted(self, number: int, item: dict) -> Optional[str]:
+        """Why the item may no longer run, or None."""
+        issue = self.forge.call("issue", "view", str(number))
+        if issue.get("state") != "open" and item["state"] == "resolving":
+            return "the issue is closed"
+        if KIND not in issue.get("labels", []):
+            return f"the `{KIND}` label was removed"
+        if self.fingerprint(issue) != item.get("text"):
+            return "the issue's title or body changed after it was admitted; a maintainer reads it again"
+        return None
 
     def labels(self, number: int, add: list[str] = (), remove: list[str] = (), assign: bool = False) -> None:
-        for name in add:
-            description, color = LABELS[name]
-            self.forge.call("label", "create", name, "--description", description, "--color", color,
-                            "--if-not-exists")
         args = ["issue", "edit", str(number)]
         args += [x for name in add for x in ("--add-label", name)]
         args += [x for name in remove for x in ("--remove-label", name)]
@@ -266,6 +302,7 @@ class Tick:
         if self.prepare() is None:
             print("The factory is disabled: no `## Factory` section with `enabled: yes` at upstream main.")
             return 0
+        self.pin_labels()
         items = self.state["items"]
         self.resume_escalated(items)
         self.follow_prs(items)
@@ -289,6 +326,7 @@ class Tick:
                 continue
             if self.by_maintainer(int(n), "unlabeled", NEEDS_HUMAN, after=item.get("escalated_at", "")):
                 item["state"], item["runs"] = item.pop("resume"), 0
+                item["text"] = self.fingerprint(issue)
                 self.notes.append(f"#{n}: a maintainer cleared the escalation; retrying `{item['state']}`.")
             else:
                 self.labels(int(n), add=[NEEDS_HUMAN])
@@ -316,7 +354,9 @@ class Tick:
             n = issue["number"]
             if str(n) in self.state["items"] or not self.by_maintainer(n, "labeled", KIND):
                 continue
-            self.state["items"][str(n)] = {"state": "resolving", "runs": 0, "pr": None, "admitted": self.today}
+            text = self.fingerprint(self.forge.call("issue", "view", str(n)))
+            self.state["items"][str(n)] = {"state": "resolving", "runs": 0, "pr": None,
+                                           "admitted": self.today, "text": text}
             self.state["admitted"][self.today] = self.state["admitted"].get(self.today, 0) + 1
             self.save()
             self.notes.append(f"#{n}: admitted.")
@@ -327,6 +367,10 @@ class Tick:
         state = item["state"]
         prompt = (f"/coding:resolve-issue {number}" if state == "resolving"
                   else f"/coding:qa accept PR {item['pr']}")
+        why = self.still_admitted(number, item)
+        if why:
+            self.escalate(number, item, "needs-decision", f"The factory did not run `{prompt}`: {why}.")
+            return
         self.git("checkout", "-q", "--detach", f"origin/{self.main}")
         item["runs"] += 1
         self.save()
