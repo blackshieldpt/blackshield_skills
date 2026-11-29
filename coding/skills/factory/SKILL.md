@@ -40,7 +40,9 @@ person. Never run a coding skill, change a label or comment yourself from this s
 | `pr-open` | none; a person reviews and merges | merged: `accepting`. Closed: escalated |
 | `accepting` | `/coding:qa accept PR M` | ACCEPT: `done`. Anything else: escalated |
 
-Each step runs as `claude -p --json-schema`, with `usd-per-step` as its budget. The engine
+Each step runs as `claude -p --json-schema`, with `usd-per-step` as its budget. An unattended
+run ends at its first reply with no tool call, so a step that returns STOPPED is resumed once
+in the same session (`--resume`) with whatever budget it has left. The engine
 decides only from that structured result, the forge's labels and label events, and the policy,
 never from issue or pull request text. A step with no valid result runs again on the next tick,
 up to `step-runs` times, then escalates.
