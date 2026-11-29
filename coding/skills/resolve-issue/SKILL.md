@@ -109,7 +109,7 @@ change touches (imports in the affected files, the dependency manifest) and load
 available skill that matches. Record the list in the plan comment and pass it to every
 subagent.
 
-**Subagents.** The adversarial reviewer and the second-attempt implementer use the reviewer role (Claude Code: general-purpose, model: opus), never a `fork` (an omitted model inherits the session's, which may be a cheaper one). Read-only fan-out (call-site sweeps, searching docs for an old name, listing tests that touch an area) uses the sweep role (Claude Code: Explore, model: haiku; sonnet when the sweep must judge what code does rather than find where it is). Every brief carries the untrusted-content boundary, the redaction rule, "do not spawn subagents", and "no forge writes (`gh` or `forge.py` issue/pr/label write commands)". If the host cannot spawn a fresh-context subagent, run the review and the second attempt inline from their briefs and label them `unvetted` in the PR's Review section; do not merge an `unvetted` change unless the user accepts that label. Spawn no subagents beyond these and the review skills named in phase 6.
+**Subagents.** The adversarial reviewer and the second-attempt implementer use the reviewer role (Claude Code: general-purpose, model: opus), never a `fork` (an omitted model inherits the session's, which may be a cheaper one). Read-only fan-out (call-site sweeps, searching docs for an old name, listing tests that touch an area) uses the sweep role (Claude Code: Explore, model: haiku; sonnet when the sweep must judge what code does rather than find where it is). Every brief carries the untrusted-content boundary, the redaction rule, "do not spawn subagents", and "no forge writes (`gh` or `forge.py` issue/pr/label write commands)". If the host cannot spawn a fresh-context subagent, run the review and the second attempt inline from their briefs and label them `unvetted` in the PR's Review section; do not merge an `unvetted` change unless the user accepts that label. Spawn no subagents beyond these and the review skills named in phase 6; the `verify-formal` run in phase 4 dispatches its own fidelity refuter, which this allows.
 
 **Project rules.** If the repo's `CLAUDE.md` or a project skill (conventionally
 `resolve-issue-rules`) carries rules for this workflow (test commands, suite constraints,
@@ -163,7 +163,12 @@ issue; each listed consequence is a claim. The list bounds the change and the te
 the issue's proposed fix gets wrong. Name every file that will change, including existing
 tests whose expectation the claims require to change. End with one line each for
 security, design, performance and concurrency (what the change touches, or "none";
-"none" is a claim the reviewer checks) and the framework skills loaded.
+"none" is a claim the reviewer checks) and the framework skills loaded. When the
+concurrency line names an interleaving (concurrent requests, goroutines, threads,
+processes, instances, retries, or a lock or other critical section), the change gets a
+formal check in phase 4: name `verification/<area>/` and the verify skill `verify-<area>`
+(in the repository's project-skills directory, `.claude/skills/` when it has none) as
+files the change creates.
 
 **Get approval before posting** if the plan touches more than a handful of files,
 introduces a new mechanism, changes storage or a public interface, or the issue is a
@@ -263,7 +268,30 @@ on the tests, not on the change; the falsification step in phase 3 and the revie
 
 If no single hunk makes the test fail, the claim is not pinned. Split the claim in a new
 plan comment, or tighten the assertion and re-run the base run for that test; a test never
-changes without one of those two. Complete the table, post it as a comment, then run the
+changes without one of those two.
+
+**Formal check.** When the plan's concurrency line names an interleaving, run this plugin's
+`verify-formal` skill in `create` mode on the branch, after mutation (Claude Code:
+`/coding:verify-formal create <the promise the claims make, with the file:line of the
+guard>`). Tests cover the orders someone thought of; the model covers every order within
+its bounds. Running it from this skill is the consent `verify-formal` needs to run this
+branch's code and write its deliverable into this checkout, for this branch only; its
+other rules (installing nothing, never weakening a property) still hold. Its result:
+
+- **HOLDS**: add the model, its bounds and `sh verification/<area>/check.sh` to the
+  evidence table; the files it wrote join the PR.
+- **FINDING**: a counterexample replayed against the fixed code. The change is wrong (see
+  **When something fails**); the replay test it reports becomes a regression test in the
+  next plan comment.
+- **UNDECIDED**: post it as an issue comment and in the PR's Verification section for a
+  maintainer to decide. It does not block the PR.
+- **NOT RUN** (no Java, a model that did not converge): say so in the Verification section.
+  NOT RUN is never reported as passed.
+
+If a phase 6 fix touches a file the model covers, `check.sh` reports it as changed: run the
+formal check again before the next review round.
+
+Complete the table, post it as a comment, then run the
 full suites once. A suite that cannot run locally is reported as **not run**, never as
 passed.
 

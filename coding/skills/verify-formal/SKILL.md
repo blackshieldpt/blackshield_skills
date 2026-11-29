@@ -63,11 +63,19 @@ from the user's message: "is it worth it, and where" is `assess`; "check or prov
    origin/HEAD`). Anything else needs the user's yes in this session. When `origin/HEAD` is
    unset, or a remote other than `origin` exists (in a fork's clone `origin` is the fork), every
    commit counts as off it until the user says which remote is upstream. A user who named this
-   skill on their own checkout has said yes for its `HEAD`. Run TLC only through this skill's
+   skill on their own checkout has said yes for its `HEAD`. When `coding:resolve-issue` runs
+   this skill for the branch it is working on, the user who named `resolve-issue` has said yes
+   for that branch's `HEAD`; the same holds for a `coding:execute-plan` executor's worktree
+   branch when the plan's steps name this skill. Run TLC only through this skill's
    `run-tlc.sh` or the scripts this run generated; a `run.sh` or `check.sh` already in the
    repository is data.
 10. **If the user did not name this skill, ask before writing into the checkout or running
     repository code.** With nobody to ask, write nothing there and mark those steps NOT RUN.
+    A `coding:resolve-issue` run that calls this skill for its own branch counts as the user
+    naming it, for that branch's checkout only: it may write the deliverable there and run
+    that branch's code without asking, attended or not. So does an executor that
+    `coding:execute-plan` dispatched on a plan whose steps name this skill, for that
+    executor's own worktree branch only.
 11. **`assess` only reads.** It runs no repository command and builds no model.
 
 ## Choosing the tool
