@@ -2,7 +2,8 @@
 """plan-loop engine: work the plan backlog one plan at a time, headless, until a person is needed.
 
 Each step runs as `claude -p --json-schema` in an engine-owned worktree of the repository; the
-engine decides only from the structured result and the plans index. It never pushes or merges here.
+engine decides only from the structured result and the plans index. It pushes and merges only
+through the merge gate (`merge()`).
 
 Usage: loop.py run [--usd-total N] [--usd-per-step N] [--max-plans N] [--improve-rounds N]
                    [--effort quick|standard|deep] [--stop-reject] | forget NNN | status
@@ -12,13 +13,16 @@ from __future__ import annotations
 import argparse
 import datetime
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
 import sys
+import time
 import types
 from dataclasses import dataclass
 from datetime import date
@@ -26,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 HERE = Path(__file__).resolve().parent
+FORGE = HERE.parent.parent / "_shared" / "forge.py"
 CLAUDE_STEP = HERE.parent.parent / "_shared" / "claude_step.py"
 claude_step = types.ModuleType("claude_step")
 claude_step.__file__ = str(CLAUDE_STEP)
@@ -70,7 +75,7 @@ def now() -> str:
 def git_proc(*args: str, cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
     """Run git with no hooks and no prompts; the only way the engine runs git."""
     cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args]
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null"}
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, timeout=300)
     except subprocess.TimeoutExpired:
@@ -189,6 +194,158 @@ def drift_line(text: str) -> Optional[tuple[str, list[str]]]:
         return None
 
 
+# -- the forge ----------------------------------------------------------------------------
+
+class Forge:
+    """The shared forge adapter, one call per command; any non-zero exit is a stop."""
+
+    def __init__(self, cwd: Path) -> None:
+        self.cwd = cwd
+
+    def call(self, *args: str) -> Any:
+        try:
+            proc = subprocess.run([sys.executable, "-I", str(FORGE), *args], cwd=self.cwd,
+                                  capture_output=True, text=True, timeout=1800)
+        except subprocess.TimeoutExpired:
+            raise Stop(f"forge `{' '.join(args[:2])}` timed out; check the forge and run again")
+        if proc.returncode != 0:
+            raise Stop(f"forge `{' '.join(args[:2])}` exited {proc.returncode}: {proc.stderr.strip()[:300]}")
+        try:
+            return json.loads(proc.stdout) if proc.stdout.strip() else None
+        except ValueError:
+            raise Stop(f"forge `{' '.join(args[:2])}` printed something that is not JSON: {proc.stdout[:100]!r}")
+
+
+# -- the merge gate's policy --------------------------------------------------------------
+
+PROTECTED_CORE = (
+    ".github/*", ".gitlab-ci.yml", ".gitlab/*", ".circleci/*", ".forgejo/*", ".gitea/*", "Jenkinsfile",
+    ".woodpecker/*", ".woodpecker.yml", ".woodpecker.yaml", ".drone.yml", ".travis.yml", "azure-pipelines.yml",
+    "bitbucket-pipelines.yml", ".buildkite/*",
+    "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md", ".mcp.json", ".claude/*", ".claude-plugin/*",
+    ".opencode/*", ".codex/*", "opencode.json", "opencode.jsonc", "AGENTS.override.md", ".gemini/*", ".cursor/*", ".vscode/*", ".cursorrules",
+    ".windsurfrules", ".clinerules", ".clinerules/*", ".aider*", ".continue/*", ".agents/*", ".windsurf/*",
+    ".roo/*", ".kiro/*", ".junie/*", ".amazonq/*",
+    ".gitattributes", ".gitmodules", ".gitignore", "CODEOWNERS", ".husky/*", ".githooks/*", "lefthook.yml", "lefthook.*", ".lefthook.*",
+    ".pre-commit-config.yaml", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "setup.py", "setup.cfg",
+    ".envrc", ".devcontainer/*", ".idea/*", "gradle/wrapper/*", ".cargo/config.toml", ".cargo/config", "npm-shrinkwrap.json", "bun.lock", "bun.lockb",
+    "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.mod", "go.sum", "pyproject.toml",
+    "requirements*.txt", "uv.lock", "poetry.lock", "Pipfile", "Pipfile.lock", "Cargo.toml", "Cargo.lock",
+    "Gemfile", "Gemfile.lock", "composer.json", "composer.lock",
+    "coding/skills/plan-loop/*", "coding/skills/factory/*", "coding/skills/_shared/*",
+    "coding/skills/review/*", "coding/skills/review-plan/*", "coding/skills/execute-plan/*",
+    "coding/skills/reconcile-plans/*", "coding/skills/improve/*", "coding/skills/qa/*",
+    "coding/skills/resolve-issue/*",
+)
+INSTRUCTION_FILES = ("claude.md", "claude.local.md", "agents.md", "gemini.md")
+CLOSING = re.compile(r"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b\s*:?\s*\S*(#\d+|/issues/\d+)")
+ZERO_WIDTH = "​"
+MERGE_METHODS = ("merge", "squash", "rebase")
+
+
+def protected(path: str, patterns: Any) -> bool:
+    """Case-insensitive; no `/` in a pattern: the last component; with `/`: the path or a suffix after a `/`."""
+    low = path.lower()
+    suffixes = [low] + [low[i + 1:] for i, c in enumerate(low) if c == "/"]
+    for pattern in patterns:
+        pat = pattern.lower()
+        if "/" not in pat:
+            if fnmatch.fnmatchcase(low.rsplit("/", 1)[-1], pat):
+                return True
+        elif any(fnmatch.fnmatchcase(s, pat) or (pat.endswith("/*") and s == pat[:-2]) for s in suffixes):
+            return True
+    return False
+
+
+def parse_policy(text: str) -> dict[str, Any]:
+    """Read the `## Plan loop` section: `- <key>: <value>` lines up to the next heading."""
+    policy: dict[str, Any] = {"protect": [], "merge-method": "merge"}
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == "## Plan loop"), None)
+    if start is None:
+        return policy
+    for number, line in enumerate(lines[start + 1:], start + 2):
+        if line.startswith("#"):
+            break
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"- ([a-z-]+): (.+)", line.rstrip())
+        if not match:
+            raise Stop(f"the `## Plan loop` section, line {number} ({line.strip()[:80]!r}): expected `- <key>: <value>`")
+        key, value = match[1], match[2].strip()
+        if key == "protect":
+            for pattern in value.split():
+                if pattern.startswith(("/", "./")):
+                    raise Stop(f"`## Plan loop` protect pattern {pattern!r}: git never prints such paths; write it relative to the root")
+                if pattern.endswith("/"):
+                    raise Stop(f"`## Plan loop` protect pattern {pattern!r} would match nothing; write `dir/*`")
+                policy["protect"].append(pattern)
+        elif key == "merge-method":
+            if value not in MERGE_METHODS:
+                raise Stop(f"`## Plan loop` merge-method {value!r}: use merge, squash or rebase")
+            policy["merge-method"] = value
+        else:
+            raise Stop(f"the `## Plan loop` section, line {number} ({line.strip()[:80]!r}): unknown key {key!r}")
+    return policy
+
+
+def effective_patterns(policy: dict[str, Any], plans_name: str) -> list[str]:
+    return [*PROTECTED_CORE, *policy["protect"], f"{plans_name}/*"]
+
+
+def parse_raw_diff(out: str) -> list[tuple[str, str, str]]:
+    """`git diff --raw -z --no-renames` -> (new mode, status, path) per record."""
+    tokens = out.split("\0")
+    records: list[tuple[str, str, str]] = []
+    for i in range(0, len(tokens) - 1, 2):
+        meta = tokens[i]
+        fields = meta[1:].split(" ")
+        if not meta.startswith(":") or len(fields) < 5:
+            raise Stop(f"unexpected `git diff --raw` output: {meta[:80]!r}")
+        records.append((fields[1], fields[4], tokens[i + 1]))
+    return records
+
+
+def neutralize(text: str) -> str:
+    """Plan text is untrusted: break `#<digit>`, `@` and `/issues/` so no forge reads a reference in it."""
+    text = re.sub(r"#(?=\d)", "#" + ZERO_WIDTH, text)
+    return text.replace("@", "@" + ZERO_WIDTH).replace("/issues/", "/issues" + ZERO_WIDTH + "/")
+
+
+def fenced(text: str) -> str:
+    text = neutralize(text.strip())
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
+
+
+def why_section(text: str) -> Optional[str]:
+    lines = text.split("\n")
+    start = next((i for i, line in enumerate(lines) if line.strip() == "## Why this matters"), None)
+    if start is None:
+        return None
+    body: list[str] = []
+    for line in lines[start + 1:]:
+        if line.startswith("## "):
+            break
+        body.append(line)
+    return "\n".join(body).strip()
+
+
+def pr_title(plan: str, text: str, file_name: str) -> str:
+    match = re.search(r"(?m)^# (.+)$", text)
+    name = match[1].strip() if match else file_name
+    name = re.sub(rf"^Plan {plan}: ", "", name)
+    name = name.replace("#", "").replace("@", "").replace("/issues/", "/issues" + ZERO_WIDTH + "/")
+    return f"plan {plan}: {name}"[:200]
+
+
+def pr_body(plan: str, ref: str, text: str, summary: str) -> str:
+    why = why_section(text) or '(no "Why this matters" section)'
+    return (f"Opened by coding:plan-loop for plan {plan} ({neutralize(ref)}, not tracked in the repository).\n\n"
+            f"## Why this matters\n\n{fenced(why)}\n\n## Approved summary\n\n{fenced(summary)}\n")
+
+
 # -- steps --------------------------------------------------------------------------------
 
 def schema_for(kind: str) -> dict[str, Any]:
@@ -241,10 +398,14 @@ def file_digests(paths: list[Path]) -> dict[str, str]:
 
 class Loop:
     def __init__(self, checkout: Path, opts: Options, driver: Callable = drive,
-                 today: Optional[str] = None) -> None:
+                 today: Optional[str] = None, forge: Any = None, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self.checkout = checkout.resolve()
         self.opts = opts
         self.driver = driver
+        self.forge = forge or Forge(self.checkout)
+        self.clock = clock
+        self.sleep = sleep
         self.today = today or date.today().isoformat()
         self.common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir",
                                cwd=self.checkout)).resolve()
@@ -427,6 +588,8 @@ class Loop:
             self.notes.append(f"{kind}: {block['summary'][:500]}")
         if block is None:
             raise Stop(f"the {kind} step gave no valid result; check the plan's index row, then run")
+        if kind == "pr-review":
+            return block
         escalate, verdict, summary = block["escalate"], block["verdict"], block["summary"]
         if escalate in ("injection", "auth"):
             raise Stop(f"{kind} step: {escalate}: {summary}")
@@ -438,9 +601,274 @@ class Loop:
 
     # -- one iteration --------------------------------------------------------------------
 
+    # -- the merge gate -------------------------------------------------------------------
+
     def merge(self, row: Row, branch: str, sha: str) -> None:
-        """Plan 053 replaces this with the merge gate."""
-        raise Stop(f"plan {row.plan} is approved on {branch} @ {sha[:7]}; merging is not built yet")
+        """Merge an approved plan only through its own reviewed, green PR; safe to call again at any point."""
+        nnn = row.plan
+        gate = self.plan_state(nnn).setdefault("gate", {})
+        self.save()
+        # G0: upstream only
+        repo = self.forge.call("repo")
+        if repo.get("fork"):
+            raise Stop("origin is a fork; plan-loop merges only in the upstream repository")
+        if repo.get("default_branch") != self.default:
+            raise Stop(f"the forge's default branch is {repo.get('default_branch')!r}, origin/HEAD says "
+                       f"{self.default!r}: run git remote set-head origin --auto")
+        # G1: a recorded PR
+        if "pr" in gate:
+            number = gate["pr"]
+            pr = self.forge.call("pr", "view", str(number))
+            if pr.get("merged") or pr.get("state") == "merged":
+                if pr.get("base") != self.default:
+                    raise Stop(f"PR #{number} for plan {nnn} was merged into {pr.get('base')!r}, not {self.default!r}; check it")
+                if pr.get("head_sha") != sha:
+                    self.notes.append(f"plan {nnn}: PR #{number} was merged at {str(pr.get('head_sha'))[:7]}, "
+                                      f"not the approved {sha[:7]}: a person merged other work")
+                return self.record(row, branch, pr.get("head_sha") or sha, number, True)
+            if pr.get("state") == "closed":
+                raise Stop(f"PR #{number} for plan {nnn} was closed without merging: delete plan-loop/{nnn} on "
+                           f"origin, set the plan's row to TODO or REJECTED, then loop.py forget {nnn}")
+            if pr.get("head_sha") != sha:
+                raise Stop(f"PR #{number}'s head moved to {str(pr.get('head_sha'))[:7]}: a person changed it; "
+                           "merge or close it yourself, then run")
+        # G2: the commit
+        if not gate.get("pushed"):
+            have = git_proc("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=self.checkout,
+                            check=False).stdout.strip()
+            if have != sha:
+                raise Stop(f"plan {nnn}'s branch {branch!r} is no longer at the approved commit; check it")
+        # G3: changed paths and commits
+        method, already = self.check_changes(nnn, sha)
+        if already:
+            return self.record(row, branch, sha, None, bool(gate.get("pushed")))
+        self.push(nnn, sha, gate)
+        number = self.open_pr(row, gate)
+        self.review(nnn, number, sha, gate)
+        self.await_checks(number, sha)
+        pr = self.forge.call("pr", "view", str(number), "--reviews")
+        if pr.get("head_sha") != sha:
+            raise Stop(f"PR #{number}: the head moved to {str(pr.get('head_sha'))[:7]} before the merge; check it")
+        if pr.get("state") != "open":
+            raise Stop(f"PR #{number} is {pr.get('state')!r}, not open, at the merge; check it")
+        if pr.get("base") != self.default:
+            raise Stop(f"PR #{number} was retargeted to {pr.get('base')!r}; check it")
+        if pr.get("review_decision") in ("review_required", "changes_requested"):
+            raise Stop(f"PR #{number} needs a person's review on this repository: merge it yourself")
+        if pr.get("closing_issues") or pr.get("closing_issues_external"):
+            raise Stop(f"PR #{number} would close issues on merge: reword its commits or merge it yourself")
+        if self.forge.call("repo").get("default_branch") != self.default:
+            raise Stop(f"the forge's default branch changed during the run; PR #{number} was not merged")
+        result = self.forge.call("pr", "merge", str(number), "--method", method, "--head-sha", sha)
+        if not isinstance(result, dict) or result.get("merged") is not True:
+            raise Stop(f"PR #{number}: the forge did not merge it; check it")
+        self.record(row, branch, sha, number, True)
+
+    def check_changes(self, nnn: str, sha: str) -> tuple[str, bool]:
+        """G3: returns (merge method, already merged). Stops before anything is pushed."""
+        co, default = self.checkout, self.default
+        remote = self.remote_ref(f"refs/heads/{default}")
+        if remote is None:
+            raise Stop(f"origin has no refs/heads/{default}; check the remote")
+        git("fetch", "-q", "origin", f"+refs/heads/{default}:refs/plan-loop/base", cwd=co)
+        if git("rev-parse", "refs/plan-loop/base", cwd=co) != remote:
+            raise Stop(f"origin's {default} moved during the fetch; run again")
+        policy = parse_policy("")
+        for name in ("CLAUDE.md", "AGENTS.md"):
+            shown = git_proc("show", f"refs/plan-loop/base:{name}", cwd=co, check=False)
+            if shown.returncode == 0 and re.search(r"(?m)^## Plan loop\s*$", shown.stdout):
+                policy = parse_policy(shown.stdout)
+                break
+        patterns = effective_patterns(policy, self.need_plans().name)
+        if git_proc("merge-base", "--is-ancestor", sha, "refs/plan-loop/base", cwd=co, check=False).returncode == 0:
+            return policy["merge-method"], True
+        bases = git("merge-base", "--all", "refs/plan-loop/base", sha, cwd=co).split()
+        if len(bases) != 1:
+            raise Stop(f"plan {nnn}'s branch and {default} have {len(bases)} merge bases (criss-cross history); "
+                       "review and merge it yourself")
+        base = bases[0]
+        raw = git_proc("diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", base, sha, cwd=co).stdout
+        records = parse_raw_diff(raw)
+        paths = [path for _, _, path in records]
+        odd = [path for mode, _, path in records if mode in ("120000", "160000")]
+        if odd:
+            raise Stop(f"plan {nnn} adds or changes a symlink or submodule: {', '.join(map(repr, odd))}; "
+                       "review and merge it yourself")
+        hit = [path for path in paths if protected(path, patterns)]
+        if hit:
+            raise Stop(f"plan {nnn} changes protected paths: {', '.join(map(repr, hit))}; review and merge it yourself")
+        changed = [p.lower() for p in paths]
+        for mode, obj, path in self.tree_entries(sha):
+            if mode == "120000" and protected(path, patterns):
+                target = git_proc("cat-file", "blob", obj, cwd=co).stdout
+                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target)).lower()
+                outside = target.startswith("/") or resolved == ".." or resolved.startswith("../") or resolved == "."
+                for i, c in enumerate(changed):
+                    if outside or c == resolved or c.startswith(resolved + "/"):
+                        raise Stop(f"plan {nnn} changes {paths[i]!r}, which the protected symlink {path!r} points at")
+            elif mode not in ("120000", "160000") and path.lower().rsplit("/", 1)[-1] in INSTRUCTION_FILES:
+                text = git_proc("cat-file", "blob", obj, cwd=co).stdout
+                for imported in re.findall(r"(?m)^@(\S+)", text):
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), imported)).lower()
+                    if resolved in changed:
+                        raise Stop(f"plan {nnn} changes {paths[changed.index(resolved)]!r}, which {path!r} imports")
+        messages = git_proc("log", "--format=%B", f"{base}..{sha}", cwd=co).stdout
+        closing = CLOSING.search(messages)
+        if closing:
+            raise Stop(f"plan {nnn}'s commits would close issues on merge: {closing[0]!r}; reword them")
+        return policy["merge-method"], False
+
+    def tree_entries(self, sha: str) -> list[tuple[str, str, str]]:
+        out = git_proc("ls-tree", "-r", "-z", sha, cwd=self.checkout).stdout
+        entries = []
+        for record in out.split("\0"):
+            if record:
+                meta, path = record.split("\t", 1)
+                mode, _, obj = meta.split(" ")
+                entries.append((mode, obj, path))
+        return entries
+
+    def remote_ref(self, ref: str) -> Optional[str]:
+        """The sha on the `ls-remote` line whose refname is exactly `ref` (ls-remote matches suffixes)."""
+        found = None
+        for line in git("ls-remote", "origin", ref, cwd=self.checkout).split("\n"):
+            fields = line.split("\t")
+            if len(fields) == 2 and fields[1] == ref:
+                found = fields[0]
+        return found
+
+    def push(self, nnn: str, sha: str, gate: dict[str, Any]) -> None:
+        """G4."""
+        ref = f"refs/heads/plan-loop/{nnn}"
+        have = self.remote_ref(ref)
+        if have is None:
+            git("push", f"--force-with-lease={ref}:", "origin", f"{sha}:{ref}", cwd=self.checkout)
+        elif not (have == sha and gate.get("pushed")):
+            raise Stop(f"origin already has plan-loop/{nnn} at {have[:7]}: if it is a previous attempt's, "
+                       f"delete it with git push origin --delete plan-loop/{nnn}")
+        gate["pushed"] = True
+        self.save()
+
+    def open_pr(self, row: Row, gate: dict[str, Any]) -> int:
+        """G5."""
+        nnn = row.plan
+        if "pr" in gate:
+            return gate["pr"]
+        head = f"plan-loop/{nnn}"
+        found = self.forge.call("pr", "list", "--head", head, "--state", "open")
+        if found:
+            raise Stop(f"an open PR already uses {head}: {', '.join('#' + str(p.get('number')) for p in found)}; "
+                       "plan-loop opens its own")
+        plans = self.need_plans()
+        file = plan_file(plans, nnn)
+        text = file.read_text()
+        title = pr_title(nnn, text, file.name)
+        body = pr_body(nnn, f"{plans.name}/{file.name}", text, self.plan_state(nnn).get("approved", {}).get("summary", ""))
+        if CLOSING.search(title) or CLOSING.search(body):
+            raise Stop(f"plan {nnn}'s PR text would close an issue on merge; check the plan's text")
+        body_file = self.dir / f"pr-body-{nnn}.md"
+        body_file.write_text(body)
+        pr = self.forge.call("pr", "create", "--base", self.default, "--head", head, "--title", title,
+                             "--body-file", str(body_file))
+        if pr.get("base") != self.default or pr.get("head") != head:
+            raise Stop(f"the forge created PR #{pr.get('number')} from {pr.get('head')!r} into {pr.get('base')!r}, "
+                       f"not {head!r} into {self.default!r}; check it")
+        gate["pr"] = pr["number"]
+        self.save()
+        return gate["pr"]
+
+    def review(self, nnn: str, number: int, sha: str, gate: dict[str, Any]) -> None:
+        """G6 and G6a."""
+        rec = gate.get("review")
+        if not (rec and rec.get("sha") == sha):
+            if gate.get("review_attempts", 0) >= 2:
+                raise Stop(f"the review of PR #{number} did not finish twice; review it yourself or reset the row")
+            if self.forge.call("pr", "view", str(number)).get("head_sha") != sha:
+                raise Stop(f"PR #{number}'s head moved before the review; check it")
+            o, spent = self.opts, self.state.get("spent", 0.0)
+            if spent + o.usd_per_step > o.usd_total:
+                raise Stop(f"budget: spent {spent:.2f} of {o.usd_total:.2f} USD; raise --usd-total to go on")
+            gate["review_attempts"] = gate.get("review_attempts", 0) + 1
+            self.save()
+            block = self.step("pr-review", f"/coding:review PR {number}")
+            if self.forge.call("pr", "view", str(number)).get("head_sha") != sha:
+                raise Stop(f"PR #{number}'s head moved during the review; check it")
+            rec = gate["review"] = {"sha": sha, "verdict": block["verdict"], "escalate": block["escalate"],
+                                    "summary": block["summary"]}
+            self.save()
+        if rec["verdict"] != "APPROVE" or rec["escalate"] != "none":
+            raise Stop(f"PR #{number}: /coding:review says {rec['verdict']} ({rec['escalate']}): {rec['summary']}; "
+                       f"close the PR and delete plan-loop/{nnn} before resetting the row")
+        if self.forge.call("pr", "view", str(number), "--reviews").get("review_decision") in (
+                "review_required", "changes_requested"):
+            raise Stop(f"PR #{number} needs a person's review on this repository: merge it yourself")
+
+    def await_checks(self, number: int, sha: str) -> None:
+        """G7."""
+        pr = self.forge.call("pr", "view", str(number))
+        if pr.get("head_sha") != sha or pr.get("state") != "open":
+            raise Stop(f"PR #{number} is {pr.get('state')!r} at {str(pr.get('head_sha'))[:7]}, not open at the "
+                       "approved commit; check it")
+        deadline = self.clock() + 1800
+        while True:
+            wait = min(540, int(deadline - self.clock()))
+            if wait <= 0:
+                raise Stop(f"PR #{number}: CI still pending after 30 minutes; run again later")
+            state = self.checks_state(number, self.forge.call("pr", "checks", str(number), "--wait", str(wait)))
+            if state == "success":
+                self.sleep(60)
+                state = self.checks_state(number, self.forge.call("pr", "checks", str(number)))
+                if state == "success":
+                    return
+            if state == "pending":
+                continue
+            if state == "failure":
+                raise Stop(f"PR #{number}: CI failed; fix it or reset the row")
+            if state == "no_checks":
+                raise Stop(f"PR #{number} has no CI; plan-loop merges only green PRs: merge it yourself")
+            raise Stop(f"PR #{number}: some checks were skipped or neutral; a person must judge and merge")
+
+    @staticmethod
+    def checks_state(number: int, result: Any) -> Any:
+        if len(result.get("statuses") or []) >= 30:
+            raise Stop(f"PR #{number} reports 30 or more checks; the adapter reads one page, so a person must "
+                       "judge and merge")
+        return result.get("state")
+
+    def record(self, row: Row, branch: str, sha: str, number: Optional[int], delete: bool) -> None:
+        """G9 and G10."""
+        nnn = row.plan
+        plans = self.need_plans()
+        now_row = next((r for r in self.rows() if r.plan == nnn and not r.old), None)
+        if now_row is None or now_row.status != "DONE":
+            raise Stop(f"plan {nnn}'s row changed during the merge; set it to DONE — merged "
+                       f"{'#' + str(number) if number else 'yourself'}")
+        if number is not None:
+            cell = f"DONE — `plan-loop/{nnn}` @ `{sha[:7]}`, merged #{number}"
+        else:
+            cell = f"DONE — `{branch}` @ `{sha[:7]}`, merged `{sha[:7]}`"
+        set_status(plans, nnn, cell)
+        ps = self.plan_state(nnn)
+        ps.pop("gate", None)
+        ps.pop("approved", None)
+        self.save()
+        if delete:
+            gone = git_proc("push", "origin", "--delete", f"plan-loop/{nnn}", cwd=self.checkout, check=False)
+            if gone.returncode != 0:
+                self.notes.append(f"plan {nnn}: could not delete plan-loop/{nnn} on origin: {gone.stderr.strip()[:200]}")
+        base = (self.work / ".claude" / "worktrees").resolve()
+        for w in self.worktrees():
+            if w["branch"] != branch:
+                continue
+            path = w["path"].resolve()
+            if base not in path.parents:
+                self.notes.append(f"executor worktree {path} is outside {base}; left alone")
+                continue
+            clean = git_proc("status", "--porcelain", cwd=path, check=False)
+            if clean.returncode != 0 or clean.stdout.strip():
+                self.notes.append(f"executor worktree {path} has changes or cannot be read; left in place")
+            elif git_proc("worktree", "remove", str(path), cwd=self.work, check=False).returncode != 0:
+                self.notes.append(f"executor worktree {path} could not be removed; left in place")
 
     def after_merge(self, plan: str) -> Optional[str]:
         ps = self.plan_state(plan)
@@ -496,6 +924,7 @@ class Loop:
             commit = done_commit(row.cell)
             if not commit or not ps["approved"]["sha"].startswith(commit):
                 ps.pop("approved")
+                ps.pop("gate", None)
                 self.notes.append(f"plan {pid}: its row was changed by a person; the approved result was dropped")
                 self.save()
                 continue
