@@ -178,7 +178,8 @@ the plan, post an updated comment before phase 6.
 **Approval with no user to ask.** A non-interactive run that needs this approval posts the
 claims and plan as one issue comment whose first line is `Plan awaiting approval`, then stops
 and reports that the plan awaits approval (a driver's structured result: STOPPED, escalate
-`plan-approval`). It writes no tests, code or branch first. When the invocation text carries
+`plan-approval`). That first line is those three words alone, exactly: a driver matches it
+exactly. It writes no tests, code or branch first. When the invocation text carries
 `plan-approved`, the approved plan is the latest comment of yours whose first line is `Plan
 awaiting approval`, as it now stands: it is this phase's claims-and-plan comment, so post no
 other. Read every comment after it too: a maintainer's answer there is intent, not approval

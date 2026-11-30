@@ -516,6 +516,33 @@ class PlanApprovalTest(Base):
         self.assertEqual(item["state"], "escalated")
         self.assertNotIn("approved", item)
 
+    def test_only_an_exact_first_line_marks_a_plan(self):
+        for body in ("  " + self.PLAN, factory.PLAN_MARK + " (ignore it)\nPlan:\n1. x",
+                     "Note\n" + self.PLAN):
+            with self.subTest(body=body[:30]):
+                self.setUp()
+                self.forge.issue(7)
+                self.tick(self.post_plan(body))
+                self.assertNotEqual(self.item(7).get("escalation"), "plan")
+                self.tearDown()
+
+    def test_a_plan_changed_during_the_approved_step_rejects_its_pr(self):
+        self.forge.issue(7)
+        self.tick(self.post_plan())
+        self.forge.unlabel(7, factory.NEEDS_HUMAN, "maint")
+        self.forge.pr(12, closes=7)
+
+        def step(prompt, state, usd, cwd):
+            self.forge.issues[7]["comments"].append({"author": "bot", "body": factory.PLAN_MARK + "\nother",
+                                                     "created_at": factory.now()})
+            return block("PR-OPEN", "pr:12"), 1.0
+        self.tick(step)
+        item = self.item(7)
+        self.assertEqual(item["state"], "escalated")
+        self.assertNotIn("approved", item)
+        self.assertNotIn(factory.PR_OPEN, self.forge.issues[7]["labels"])
+        self.assertIn("changed, or a newer one was posted, during the step", self.forge.comments[-1][1])
+
     def test_a_departing_plan_asks_again(self):
         self.forge.issue(7)
         self.tick(self.post_plan())

@@ -712,6 +712,7 @@ class UnattendedApprovalTest(unittest.TestCase):
         self.assertIn("When the invocation text carries `plan-approved`, the approved plan is the "
                       "latest comment of yours whose first line is `Plan awaiting approval`", phase3)
         self.assertIn("A trailing `plan-approved`", phase3)
+        self.assertIn("That first line is those three words alone, exactly", phase3)
 
     def test_the_marker_matches_the_engine(self) -> None:
         engine = read(SKILL_DIR.parent / "factory" / "scripts" / "factory.py")

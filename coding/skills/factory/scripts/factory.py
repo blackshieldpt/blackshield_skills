@@ -361,7 +361,7 @@ class Tick:
         found = None
         for c in issue.get("comments") or []:
             if (str(c.get("author", "")).lower() == self.login
-                    and str(c.get("body", "")).lstrip().startswith(PLAN_MARK)
+                    and (str(c.get("body", "")).splitlines() or [""])[0].rstrip() == PLAN_MARK
                     and (not since or when(c.get("created_at")) >= when(since) - SAME_MOMENT)):
                 found = c
         return found
@@ -558,6 +558,13 @@ class Tick:
         if why:
             self.escalate(number, item, "needs-decision",
                           f"`{prompt}` ended with {verdict}, but {why}.\n\n{summary}", kind=kind)
+        elif state == "resolving" and verdict in ("PR-OPEN", "MERGED") and item.get("approved") and (
+                (plan := self.plan_comment(self.forge.call("issue", "view", str(number)))) is None
+                or digest(plan["body"]) != item["approved"]):
+            item.pop("approved")
+            self.escalate(number, item, "needs-decision",
+                          f"`{prompt}` ended with {verdict}, but the approved plan comment changed, or a newer "
+                          f"one was posted, during the step; a maintainer checks the PR against the plan.\n\n{summary}")
         elif state == "resolving" and verdict in ("PR-OPEN", "MERGED"):
             pr = self.verified_pr(number, block["artifacts"], merged=verdict == "MERGED")
             if pr is None:
