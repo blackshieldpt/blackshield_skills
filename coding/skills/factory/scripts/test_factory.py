@@ -543,6 +543,27 @@ class PlanApprovalTest(Base):
         self.assertNotIn(factory.PR_OPEN, self.forge.issues[7]["labels"])
         self.assertIn("changed, or a newer one was posted, during the step", self.forge.comments[-1][1])
 
+    def test_a_newer_near_miss_plan_comment_blocks_the_approval(self):
+        for near in (" plan awaiting approval\nother", "PLAN AWAITING APPROVAL:\nother"):
+            for when_ in ("before the clearing", "during the step"):
+                with self.subTest(near=near, when=when_):
+                    self.setUp()
+                    self.forge.issue(7)
+                    self.tick(self.post_plan())
+                    self.forge.pr(12, closes=7)
+                    newer = {"author": "bot", "body": near, "created_at": factory.now()}
+                    if when_ == "before the clearing":
+                        self.forge.issues[7]["comments"].append(newer)
+                    self.forge.unlabel(7, factory.NEEDS_HUMAN, "maint")
+
+                    def step(prompt, state, usd, cwd):
+                        self.forge.issues[7]["comments"].append(newer)
+                        return block("PR-OPEN", "pr:12"), 1.0
+                    self.tick(step)
+                    self.assertEqual(self.item(7)["state"], "escalated")
+                    self.assertNotIn(factory.PR_OPEN, self.forge.issues[7]["labels"])
+                    self.tearDown()
+
     def test_a_departing_plan_asks_again(self):
         self.forge.issue(7)
         self.tick(self.post_plan())

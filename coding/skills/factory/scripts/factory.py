@@ -355,13 +355,16 @@ class Tick:
                            f"a person checks why, then removes its entry under `labels` in state.json")
         self.save()
 
-    def plan_comment(self, issue: dict, since: str = "") -> Optional[dict]:
+    def plan_comment(self, issue: dict, since: str = "", loose: bool = False) -> Optional[dict]:
         """The latest comment by the factory's own login whose first line is PLAN_MARK, posted at
-        or after `since` when given."""
+        or after `since` when given. `loose` also counts a comment that only resembles the mark:
+        re-checks use it, so a newer near-miss plan comment is never overlooked."""
         found = None
         for c in issue.get("comments") or []:
-            if (str(c.get("author", "")).lower() == self.login
-                    and (str(c.get("body", "")).splitlines() or [""])[0].rstrip() == PLAN_MARK
+            body = str(c.get("body", ""))
+            marked = (body.lstrip().casefold().startswith(PLAN_MARK.casefold()) if loose
+                      else body.split("\n", 1)[0].rstrip("\r") == PLAN_MARK)
+            if (str(c.get("author", "")).lower() == self.login and marked
                     and (not since or when(c.get("created_at")) >= when(since) - SAME_MOMENT)):
                 found = c
         return found
@@ -441,9 +444,10 @@ class Tick:
             cleared = self.by_maintainer(int(n), "unlabeled", NEEDS_HUMAN, after=item.get("escalated_at", ""))
             if cleared:
                 if item.get("escalation") == "plan":
-                    plan = self.plan_comment(issue)
+                    plan = self.plan_comment(issue, loose=True)
                     if plan is None or digest(plan["body"]) != item.get("plan"):
                         item["state"] = item.pop("resume")
+                        plan = self.plan_comment(issue)
                         if plan is not None:
                             item["plan"] = digest(plan["body"])
                         self.escalate(int(n), item, "needs-decision", "The plan comment changed, or is gone, "
@@ -525,7 +529,7 @@ class Tick:
             self.escalate(number, item, "needs-decision", f"The factory did not run `{prompt}`: {why}.", kind=kind)
             return
         if state == "resolving" and item.get("approved"):
-            plan = self.plan_comment(self.forge.call("issue", "view", str(number)))
+            plan = self.plan_comment(self.forge.call("issue", "view", str(number)), loose=True)
             if plan is None or digest(plan["body"]) != item["approved"]:
                 item.pop("approved")
                 self.escalate(number, item, "needs-decision", "The approved plan comment changed, or a newer "
@@ -559,7 +563,7 @@ class Tick:
             self.escalate(number, item, "needs-decision",
                           f"`{prompt}` ended with {verdict}, but {why}.\n\n{summary}", kind=kind)
         elif state == "resolving" and verdict in ("PR-OPEN", "MERGED") and item.get("approved") and (
-                (plan := self.plan_comment(self.forge.call("issue", "view", str(number)))) is None
+                (plan := self.plan_comment(self.forge.call("issue", "view", str(number)), loose=True)) is None
                 or digest(plan["body"]) != item["approved"]):
             item.pop("approved")
             self.escalate(number, item, "needs-decision",
