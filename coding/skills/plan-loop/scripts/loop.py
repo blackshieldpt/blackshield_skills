@@ -194,6 +194,12 @@ def drift_line(text: str) -> Optional[tuple[str, list[str]]]:
         return None
 
 
+def plan_branch(text: str) -> Optional[str]:
+    """The plan's Git workflow branch (`- Branch: `<name>``), or None."""
+    match = re.search(r"^- Branch: `([^`]+)`", text, re.M)
+    return match[1] if match else None
+
+
 # -- the forge ----------------------------------------------------------------------------
 
 class Forge:
@@ -466,6 +472,27 @@ class Loop:
             elif out and line.startswith("locked"):
                 out[-1]["locked"] = True
         return out
+
+    def executor_roots(self) -> list[Path]:
+        """Where the Agent tool puts executor worktrees: under the main worktree (measured) or the
+        engine's own worktree."""
+        roots: list[Path] = []
+        for top in (self.worktrees()[0]["path"], self.work):
+            root = (top / ".claude" / "worktrees").resolve()
+            if root not in roots:
+                roots.append(root)
+        return roots
+
+    def is_executor_worktree(self, path: Path) -> bool:
+        """Under one of `executor_roots()`, and its `.git` file points into this repository."""
+        path = path.resolve()
+        if not any(root in path.parents for root in self.executor_roots()):
+            return False
+        try:
+            gitfile = (path / ".git").read_text().strip().removeprefix("gitdir:").strip()
+        except OSError:
+            return False
+        return (self.common / "worktrees").resolve() in (path / gitfile).resolve().parents
 
     def filtered_status(self, cwd: Path) -> list[str]:
         name = self.need_plans().name
@@ -856,13 +883,12 @@ class Loop:
             gone = git_proc("push", "origin", "--delete", f"plan-loop/{nnn}", cwd=self.checkout, check=False)
             if gone.returncode != 0:
                 self.notes.append(f"plan {nnn}: could not delete plan-loop/{nnn} on origin: {gone.stderr.strip()[:200]}")
-        base = (self.work / ".claude" / "worktrees").resolve()
         for w in self.worktrees():
             if w["branch"] != branch:
                 continue
             path = w["path"].resolve()
-            if base not in path.parents:
-                self.notes.append(f"executor worktree {path} is outside {base}; left alone")
+            if not self.is_executor_worktree(path):
+                self.notes.append(f"worktree {path} is not an executor worktree of this repository; left alone")
                 continue
             clean = git_proc("status", "--porcelain", cwd=path, check=False)
             if clean.returncode != 0 or clean.stdout.strip():
@@ -904,11 +930,13 @@ class Loop:
             elif row is None or row.status not in ("IN PROGRESS", "DONE") or (
                     row.status == "DONE" and "approved" not in pst.get(n, {})):
                 raise Stop(f"plan {n}'s execute step ended without a recorded result: check its row and "
-                           f"{work}/.claude/worktrees/, set the row, then loop.py forget {n}")
+                           f"git worktree list (executor worktrees are under {self.worktrees()[0]['path']}/.claude/worktrees/), "
+                           f"set the row, then loop.py forget {n}")
         for r in rows:
             if r.status == "IN PROGRESS":
                 raise Stop(f"plan {r.plan} is IN PROGRESS: a previous execute step stopped mid-run; check "
-                           f"{work}/.claude/worktrees/, then set the row to TODO or DONE")
+                           f"git worktree list (executor worktrees are under {self.worktrees()[0]['path']}/.claude/worktrees/), "
+                           "then set the row to TODO or DONE")
         for pid in list(pst):
             ps = pst[pid]
             row = by.get(pid)
@@ -1036,26 +1064,24 @@ class Loop:
             raise Stop(f"execute-plan blocked plan {plan} and needs a person: {block['summary']}")
         if ps["blocks"] >= 2:
             raise Stop(f"execute-plan blocked plan {plan} twice: {block['summary']}")
-        self.clean_executors()
+        self.clean_executors(plan_branch(text))
         set_status(plans_dir, plan, "TODO")
         return None
 
-    def clean_executors(self) -> None:
+    def clean_executors(self, plan_branch: Optional[str]) -> None:
         """After a BLOCK: remove the step's clean executor worktrees and move their branches aside."""
-        base = (self.work / ".claude" / "worktrees").resolve()
-        branches = {w["path"].resolve(): w["branch"] for w in self.worktrees()}
+        own = (self.work / ".claude" / "worktrees").resolve()
+        entries = {w["path"].resolve(): w for w in self.worktrees()}
         for path in self.new_worktrees:
             path = path.resolve()
-            if base not in path.parents:
+            entry = entries.get(path, {})
+            branch = entry.get("branch")
+            if not self.is_executor_worktree(path):
+                self.notes.append(f"worktree {path} is not an executor worktree of this repository; left alone")
                 continue
-            branch = branches.get(path)
-            try:
-                gitfile = (path / ".git").read_text().strip().removeprefix("gitdir:").strip()
-                inside = (self.common / "worktrees").resolve() in Path(gitfile).resolve().parents
-            except OSError:
-                inside = False
-            if not inside:
-                self.notes.append(f"executor worktree {path} does not point into the repository; left alone")
+            if own not in path.parents and (branch is None or branch != plan_branch or entry.get("locked")):
+                self.notes.append(f"worktree {path} (branch {branch}) appeared during the step but is not "
+                                  "this plan's; left alone")
                 continue
             if git("status", "--porcelain", cwd=path):
                 self.notes.append(f"executor worktree {path} (branch {branch}) has changes; left in place")

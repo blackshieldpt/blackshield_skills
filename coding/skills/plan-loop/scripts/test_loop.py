@@ -106,7 +106,8 @@ class FakeDriver:
 def plan_text(num: str, drift: str, planned: str, premise: str, paths: str = 'src/ "my dir/"') -> str:
     return (f"# Plan {num}: t\n\n"
             f"> **Drift check (run first)**: `git diff --stat {drift}..HEAD -- {paths}` must be empty.\n\n"
-            f"- **Planned at**: commit `{planned}`, 2026-11-30\n- **Premise verified**: {premise}\n")
+            f"- **Planned at**: commit `{planned}`, 2026-11-30\n- **Premise verified**: {premise}\n"
+            f"- Branch: `advisor/{num}-x`\n")
 
 
 class FakeClock:
@@ -944,13 +945,35 @@ class ExecuteTest(Base):
         loop.run()
         self.assertEqual(fd.kinds, ["execute", "review-plan", "execute"])
 
-    def worktree_effect(self, dirty: bool = False):
+    def worktree_effect(self, dirty: bool = False, where=None, branch: str = "advisor/001-x", name: str = "agent-x"):
         def effect(cwd, p):
-            wt = cwd / ".claude" / "worktrees" / "agent-x"
-            g(cwd, "worktree", "add", "-q", "-b", "advisor/001-x", str(wt))
+            wt = (where or cwd) / ".claude" / "worktrees" / name
+            g(cwd, "worktree", "add", "-q", "-b", branch, str(wt))
             if dirty:
                 (wt / "f").write_text("x")
         return effect
+
+    def test_block_removes_executor_worktree_in_the_checkout(self):
+        self.add_plan("001")
+        loop, fd = self.mk({"/coding:execute-plan": [(blk("BLOCK"), 1.0, self.worktree_effect(where=self.co))]})
+        self.once(loop)
+        self.assertFalse((self.co / ".claude" / "worktrees" / "agent-x").exists())
+        self.assertEqual(self.branches(), ["advisor/001-x-blocked-1"])
+        self.assertEqual(self.row("001").status, "TODO")
+
+    def test_block_leaves_another_sessions_worktree(self):
+        self.add_plan("001")
+        mine = self.worktree_effect(where=self.co)
+        other = self.worktree_effect(where=self.co, branch="other-session", name="agent-other")
+
+        def effect(cwd, p):
+            mine(cwd, p)
+            other(cwd, p)
+        loop, fd = self.mk({"/coding:execute-plan": [(blk("BLOCK"), 1.0, effect)]})
+        self.once(loop)
+        self.assertTrue((self.co / ".claude" / "worktrees" / "agent-other").exists())
+        self.assertEqual(g(self.co, "branch", "--list", "other-session", "--format=%(refname:short)").split(), ["other-session"])
+        self.assertTrue(any("is not this plan's" in n for n in loop.notes))
 
     def test_block_removes_clean_executor_worktree_and_renames_branch(self):
         self.add_plan("001")
@@ -1845,8 +1868,8 @@ class ResumeAndCleanupTest(GateBase):
         self.go()
         self.assertTrue(any("could not delete plan-loop/001" in n for n in self.loop.notes))
 
-    def executor(self, name: str = "agent-1") -> Path:
-        path = self.loop.work / ".claude" / "worktrees" / name
+    def executor(self, name: str = "agent-1", root=None) -> Path:
+        path = (root or self.loop.work) / ".claude" / "worktrees" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         g(self.co, "worktree", "add", "-q", str(path), self.branch)
         return path
@@ -1857,6 +1880,33 @@ class ResumeAndCleanupTest(GateBase):
         self.merged()
         self.assertFalse(path.exists())
         self.assertEqual(self.loop.notes, [])
+
+    def test_removes_a_clean_executor_worktree_in_the_checkout(self):
+        self.prep()
+        path = self.executor(root=self.co)
+        self.merged()
+        self.assertFalse(path.exists())
+        self.assertEqual(self.loop.notes, [])
+
+    def test_keeps_a_dirty_worktree_in_the_checkout(self):
+        self.prep()
+        path = self.executor(root=self.co)
+        (path / "scratch.txt").write_text("keep me")
+        self.merged()
+        self.assertTrue((path / "scratch.txt").exists())
+        self.assertTrue(any("has changes" in n for n in self.loop.notes))
+
+    def test_executor_root_with_a_foreign_gitfile_is_left_alone(self):
+        self.prep()
+        fake = self.co / ".claude" / "worktrees" / "fake"
+        fake.mkdir(parents=True)
+        (fake / ".git").write_text(f"gitdir: {self.tmp / 'nowhere'}")
+        self.loop.worktrees = lambda: [
+            {"path": self.co, "branch": "main", "prunable": False, "locked": False},
+            {"path": fake, "branch": self.branch, "prunable": False, "locked": False}]
+        self.merged()
+        self.assertTrue(fake.exists())
+        self.assertTrue(any("is not an executor worktree" in n for n in self.loop.notes))
 
     def test_keeps_a_dirty_worktree(self):
         self.prep()

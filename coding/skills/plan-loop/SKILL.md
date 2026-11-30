@@ -1,7 +1,7 @@
 ---
 name: plan-loop
 description: "This skill should be used when the user asks to \"work through the plan backlog unattended\", \"run the plan loop\", \"execute all the plans and merge them\", or \"keep improving this repo until you need me\". It runs the plans under plans/ one at a time, each step a fresh headless `claude -p` (review-plan, execute-plan, reconcile-plans, improve), and merges an approved plan only through a reviewed, green pull request that touches no protected path, until a person is needed. Claude Code only. Not for one plan (coding:execute-plan), writing or critiquing plans (coding:improve, coding:review-plan), or issues (coding:factory, coding:resolve-issue)."
-version: 0.1.0
+version: 0.1.1
 argument-hint: "run [--usd-total N] [--usd-per-step N] [--max-plans N] [--improve-rounds N] [--effort quick|standard|deep] [--stop-reject] | forget NNN | status"
 ---
 
@@ -17,9 +17,12 @@ left it runs `coding:improve`, `--improve-rounds` times per run. Each step is on
 `claude -p`. **Claude Code only**: it shells out to `claude`.
 
 Steps run in the engine's own worktree, `$XDG_STATE_HOME/plan-loop/<key>/work` (default
-`~/.local/state/...`), detached at `origin/<default branch>`. Your working tree and branch are
+`~/.local/state/...`), detached at `origin/<default branch>`. Your branch and tracked files are
 not changed, but the engine writes the plans index there, fetches, keeps `refs/plan-loop/base`
-and pushes from the checkout. Its state is under `.git/plan-loop/`.
+and pushes from the checkout, and each executor worktree is created under the checkout's
+`.claude/worktrees/` (add `.claude/worktrees/` to `.git/info/exclude` if `git status` should not
+list them); the engine removes a clean one after a merge or a BLOCK. Its state is under
+`.git/plan-loop/`.
 
 A review-plan REJECT sets the row to `REJECTED — <first sentence> (plan-loop <date>)` and goes on
 (`--stop-reject` stops instead). A first BLOCK sets the row back to `TODO`, moves the executor's
@@ -80,7 +83,8 @@ isolation, `SendMessage` and `ToolSearch` (executor REVISE rounds), the reposito
 build commands, and forge reads for reconcile.
 
 While a run is going, leave the checkout alone: an edit, `git add` or branch switch there stops
-the loop and is blamed on the step. `PLAN_LOOP_STEP_TIMEOUT` (seconds, default 3600).
+the loop and is blamed on the step. Do not run other Claude Code sessions that create worktrees
+in this repository meanwhile: they share `.claude/worktrees/` with the steps. `PLAN_LOOP_STEP_TIMEOUT` (seconds, default 3600).
 
 ## When it stops, and what to do before `run` again
 
@@ -100,11 +104,11 @@ The stop text says the specifics. It prints `Stopped: <reason>` and exits 1.
 - No runnable plan (a dependency not `DONE`, or `DONE` but not recorded as merged after a
   reconcile), reconcile did not refresh a drifted plan, or review-plan said READY without
   stamping: run the named skill yourself.
-- An `IN PROGRESS` row or an execute step that ended unrecorded: check `<work>/.claude/worktrees/`,
+- An `IN PROGRESS` row or an execute step that ended unrecorded: check `git worktree list` (executor worktrees are under `<checkout>/.claude/worktrees/`),
   set the row to `TODO` or `DONE`, then `forget NNN`.
 - REVISE twice, BLOCK twice, a BLOCK that needs a decision, a REJECT with `--stop-reject`, or an
   APPROVE the index disagrees with: edit the plan and set its row to `TODO` (or `REJECTED`),
-  remove the executor's worktree under `<work>/.claude/worktrees/` or rename its branch (the next
+  remove the executor's worktree under `<checkout>/.claude/worktrees/` or rename its branch (the next
   attempt needs the branch name free), then `forget NNN`. A plan marked `n/a — below the bar`
   that execute-plan judges qualifying stops here too: run `/coding:review-plan` on it.
 - A step changed files outside the plans directory, git config or hooks, or committed or switched
