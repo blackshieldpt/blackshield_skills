@@ -134,8 +134,9 @@ ready-to-copy example.
 
 #### Planning
 
-`improve` writes plans; the other three critique, execute and track them. All four share
-the reference files under `skills/improve/references/`.
+`improve` writes plans; the other three critique, execute and track them, and
+`plan-loop` runs all four unattended. The four plan skills share the reference files under
+`skills/improve/references/`.
 
 ```mermaid
 flowchart TD
@@ -153,6 +154,7 @@ flowchart TD
     EP -- "APPROVE" --> M["User merges"]
     EP -- "BLOCK (plan refined)" --> RP
     M --> RC["reconcile-plans<br/>verify DONE, investigate BLOCKED, refresh TODO"]
+    EP -. "plan-loop" .-> PL["plan-loop merge gate<br/>protected paths, PR review, green CI"]
     RC -- "backlog + coverage gaps" --> R
 ```
 
@@ -180,6 +182,18 @@ flowchart TD
   DONE, investigates BLOCKED, flags stale IN PROGRESS, refreshes drifted TODOs and reports
   audit-coverage gaps.
   *Triggers:* "reconcile the plans", "what's the status of the plans".
+- **`plan-loop`** works the `plans/` backlog unattended, one plan at a time: reconcile when a
+  plan drifted, `review-plan` when its premise is unverified, `execute-plan`, then a merge
+  gate, then the next plan; `improve` runs when the backlog is empty. Each step is a fresh
+  `claude -p` in the engine's own worktree. Claude Code only. It stops and names the fix
+  whenever a person is needed (a malformed index, a budget, a BLOCK that needs a decision, a
+  step's question, a stray file change). The gate merges only at the exact commit an
+  independent `/coding:review PR N` approved, with green CI, and stops on protected paths (CI
+  and agent config, dependency manifests, the plans directory, this plugin's own skills).
+  `PLAN_LOOP_CLAUDE_ARGS` must hold the `claude` flags the steps run with, and the choice is
+  yours: steps act as you. After editing the engine, run
+  `python3 -m unittest discover -s coding/skills/plan-loop/scripts -p 'test_*.py'`.
+  *Triggers:* "run the plan loop", "work through the plan backlog unattended".
 
 ### ClickHouse
 
@@ -263,7 +277,7 @@ which has no evals:
 claude plugin eval ./<plugin> --no-publish --trust-plugin
 ```
 
-- A full coding suite is 41 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
+- A full coding suite is 43 cases × 2 runs × 2 arms at roughly $0.10 a run for a trigger
   case. Use `--case <glob>` or `--runs 1` while iterating.
 - Cases with a `context.scaffold_script` need `--scaffold`. Without it the fixture is not
   placed and the case is a false negative.
