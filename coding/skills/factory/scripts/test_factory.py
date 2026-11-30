@@ -434,6 +434,99 @@ class TrustTest(Base):
         self.assertEqual(self.item(7)["state"], "escalated")
 
 
+class PlanApprovalTest(Base):
+    """An unattended step posts a plan it may not follow without approval; a maintainer clearing
+    the escalation approves that comment as it stands."""
+
+    PLAN = factory.PLAN_MARK + "\n\nClaims:\n1. cap at 100\n\nPlan:\n1. clamp"
+
+    def post_plan(self, body: str = PLAN, author: str = "bot"):
+        def step(prompt, state, usd, cwd):
+            self.forge.issues[7]["comments"].append({"author": author, "body": body,
+                                                     "created_at": factory.now()})
+            return block("STOPPED", escalate="plan-approval"), 1.0
+        return step
+
+    def test_clearing_approves_the_posted_plan(self):
+        self.forge.issue(7)
+        self.tick(self.post_plan())
+        item = self.item(7)
+        self.assertEqual((item["state"], item["escalation"]), ("escalated", "plan"))
+        self.assertEqual(item["plan"], factory.digest(self.PLAN))
+        self.assertIn(factory.NEEDS_HUMAN, self.forge.issues[7]["labels"])
+        self.assertIn("plan-approval", self.forge.comments[-1][1])
+        self.forge.unlabel(7, factory.NEEDS_HUMAN, "maint")
+        self.forge.pr(12, closes=7)
+        driver = Driver(block("PR-OPEN", "pr:12"))
+        self.tick(driver)
+        self.assertEqual(driver.prompts, [("/coding:resolve-issue 7 plan-approved", "resolving", 7.5)])
+        item = self.item(7)
+        self.assertEqual(item["state"], "pr-open")
+        self.assertNotIn("approved", item)
+        self.assertNotIn("plan", item)
+
+    def test_no_approval_without_a_plan_comment_from_the_factory(self):
+        for author in ("Maint", None):
+            with self.subTest(author=author):
+                self.setUp()
+                self.forge.issue(7)
+                step = (self.post_plan(author=author) if author else
+                        (lambda *a: (block("STOPPED", escalate="plan-approval"), 1.0)))
+                self.tick(step)
+                item = self.item(7)
+                self.assertEqual(item["state"], "escalated")
+                self.assertNotEqual(item.get("escalation"), "plan")
+                self.assertIn("posted no comment headed", self.forge.comments[-1][1])
+                self.tearDown()
+
+    def test_an_old_plan_comment_does_not_count(self):
+        self.forge.issue(7)
+        self.forge.issues[7]["comments"].append({"author": "bot", "body": self.PLAN,
+                                                 "created_at": "2000-01-01T00:00:00Z"})
+        self.tick(lambda *a: (block("STOPPED", escalate="plan-approval"), 1.0))
+        self.assertNotEqual(self.item(7).get("escalation"), "plan")
+
+    def test_a_plan_changed_before_the_clearing_is_not_approved(self):
+        self.forge.issue(7)
+        self.tick(self.post_plan())
+        self.forge.issues[7]["comments"][-2]["body"] = self.PLAN + "\n2. also delete the tests"
+        self.forge.unlabel(7, factory.NEEDS_HUMAN, "maint")
+        driver = Driver()
+        self.tick(driver)
+        self.assertEqual(driver.prompts, [])
+        item = self.item(7)
+        self.assertEqual((item["state"], item["escalation"]), ("escalated", "plan"))
+        self.assertNotIn("approved", item)
+        self.assertEqual(item["plan"], factory.digest(self.PLAN + "\n2. also delete the tests"))
+
+    def test_a_plan_changed_after_the_clearing_does_not_run(self):
+        self.forge.issue(7)
+        self.tick(self.post_plan())
+        self.forge.unlabel(7, factory.NEEDS_HUMAN, "maint")
+        tick = Tick(self.ws, self.forge)
+        tick.load()  # as if the clearing tick approved it and stopped before the step ran
+        item = tick.state["items"]["7"]
+        item.update(state=item.pop("resume"), runs=0, approved=item["plan"])
+        tick.save()
+        self.forge.issues[7]["comments"].append({"author": "bot", "body": factory.PLAN_MARK + "\nnewer"})
+        driver = Driver()
+        self.tick(driver)
+        self.assertEqual(driver.prompts, [])
+        item = self.item(7)
+        self.assertEqual(item["state"], "escalated")
+        self.assertNotIn("approved", item)
+
+    def test_a_departing_plan_asks_again(self):
+        self.forge.issue(7)
+        self.tick(self.post_plan())
+        self.forge.unlabel(7, factory.NEEDS_HUMAN, "maint")
+        self.tick(self.post_plan(self.PLAN + "\n2. a second mechanism"))
+        item = self.item(7)
+        self.assertEqual((item["state"], item["escalation"]), ("escalated", "plan"))
+        self.assertNotIn("approved", item)
+        self.assertEqual(item["plan"], factory.digest(self.PLAN + "\n2. a second mechanism"))
+
+
 class GuardTest(unittest.TestCase):
     def test_refusals(self):
         cases = [
@@ -519,6 +612,7 @@ class DriveTest(unittest.TestCase):
         self.assertIn("not the end of this task", rule)
         self.assertIn("`/security-review`", rule)
         self.assertIn("never return while a subagent you started is still working", rule)
+        self.assertIn("return STOPPED with escalate `plan-approval`", rule)
 
     def run_twice(self, first: dict, resumed: Optional[dict]):
         """drive() against a `claude` that answers `first`, then `resumed` to a `--resume` call.

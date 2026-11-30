@@ -48,7 +48,17 @@ never from issue or pull request text. A step with no valid result runs again on
 up to `step-runs` times, then escalates.
 
 **Escalation** adds `factory:needs-human`, assigns the maintainers and comments with the step,
-its verdict and its summary. Removing the label retries the step.
+its verdict and its summary. Removing the label retries the step. To answer a question a step
+asked, reply in an issue comment first: maintainer comments are not part of the fingerprint.
+
+**Plan approval.** When `resolve-issue` needs its plan approved (a feature, a new mechanism, a
+change to storage or a public interface, or many files), the unattended step posts the claims
+and plan as a comment whose first line is `Plan awaiting approval` and stops with
+`plan-approval`. The engine records that comment's digest and escalates. A maintainer removing
+the label approves the comment as it stands then, and the next step runs as
+`/coding:resolve-issue N plan-approved`. If the comment changes before the clearing or before
+the step, or a newer one appears, the engine escalates again instead; a step whose plan departs
+from the approved one posts a new plan and asks again.
 
 ## Trust
 

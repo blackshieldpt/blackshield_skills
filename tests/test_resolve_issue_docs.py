@@ -699,5 +699,24 @@ class AttributionTest(unittest.TestCase):
         self.assertNotIn("trailer used elsewhere in the history", text)
 
 
+
+class UnattendedApprovalTest(unittest.TestCase):
+    """A non-interactive run posts its plan for approval instead of stopping silently; the
+    `factory` engine detects the comment by its first line."""
+
+    def test_the_plan_is_posted_with_the_engines_marker(self) -> None:
+        phase3 = normalise(read(SKILL))
+        self.assertIn("posts the claims and plan as one issue comment whose first line is "
+                      "`Plan awaiting approval`, then stops", phase3)
+        self.assertIn("STOPPED, escalate `plan-approval`", phase3)
+        self.assertIn("When the invocation text carries `plan-approved`, the approved plan is the "
+                      "latest comment of yours whose first line is `Plan awaiting approval`", phase3)
+        self.assertIn("A trailing `plan-approved`", phase3)
+
+    def test_the_marker_matches_the_engine(self) -> None:
+        engine = read(SKILL_DIR.parent / "factory" / "scripts" / "factory.py")
+        self.assertIn('PLAN_MARK = "Plan awaiting approval"', engine)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -37,7 +37,10 @@ LABELS = {
     DONE: ("The factory's acceptance check passed", "5319e7"),
 }
 ESCALATE = ["none", "needs-decision", "stop-condition", "auth", "declined", "cap-reached",
-            "not-run", "injection"]
+            "not-run", "injection", "plan-approval"]
+# The first line of the issue comment in which an unattended `resolve-issue` posts a plan it may
+# not follow without approval. A maintainer clearing that escalation approves the comment.
+PLAN_MARK = "Plan awaiting approval"
 STEPS = {
     "resolving": ("resolve-issue", ["PR-OPEN", "MERGED", "FAILED", "STOPPED"]),
     "accepting": ("qa", ["ACCEPT", "REJECT", "INCONCLUSIVE", "STOPPED"]),
@@ -106,6 +109,10 @@ def parse_policy(text: str) -> Optional[dict[str, Any]]:
     return policy
 
 
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -160,7 +167,8 @@ STEP_RULE = (
     "output, not the end of this task: go on with the next phase. Run every subagent in the "
     "foreground and wait for its result; never return while a subagent you started is still "
     "working. Return the structured result only when the named skill has finished, or has stopped "
-    "under its own stop rules."
+    "under its own stop rules. When it stops because its plan needs an approval this run cannot "
+    "get, return STOPPED with escalate `plan-approval`."
 )
 
 
@@ -347,6 +355,17 @@ class Tick:
                            f"a person checks why, then removes its entry under `labels` in state.json")
         self.save()
 
+    def plan_comment(self, issue: dict, since: str = "") -> Optional[dict]:
+        """The latest comment by the factory's own login whose first line is PLAN_MARK, posted at
+        or after `since` when given."""
+        found = None
+        for c in issue.get("comments") or []:
+            if (str(c.get("author", "")).lower() == self.login
+                    and str(c.get("body", "")).lstrip().startswith(PLAN_MARK)
+                    and (not since or when(c.get("created_at")) >= when(since) - SAME_MOMENT)):
+                found = c
+        return found
+
     def fingerprint(self, issue: dict) -> str:
         """The text a step reads: title, body, and comments by anyone but the maintainers and the
         factory itself."""
@@ -421,6 +440,18 @@ class Tick:
                 continue
             cleared = self.by_maintainer(int(n), "unlabeled", NEEDS_HUMAN, after=item.get("escalated_at", ""))
             if cleared:
+                if item.get("escalation") == "plan":
+                    plan = self.plan_comment(issue)
+                    if plan is None or digest(plan["body"]) != item.get("plan"):
+                        item["state"] = item.pop("resume")
+                        if plan is not None:
+                            item["plan"] = digest(plan["body"])
+                        self.escalate(int(n), item, "needs-decision", "The plan comment changed, or is gone, "
+                                      "after the escalation, so that clearing does not approve it. Removing the "
+                                      "label again approves the latest plan comment as it then stands.",
+                                      kind="plan" if plan is not None else "")
+                        continue
+                    item["approved"] = item["plan"]
                 if item.get("escalation") == "text" and self.changed_since(issue, cleared):
                     item["state"] = item.pop("resume")
                     self.escalate(int(n), item, "needs-decision", "The issue changed again after a maintainer "
@@ -482,6 +513,8 @@ class Tick:
         state = item["state"]
         prompt = (f"/coding:resolve-issue {number}" if state == "resolving"
                   else f"/coding:qa accept PR {item['pr']}")
+        if state == "resolving" and item.get("approved"):
+            prompt += " plan-approved"
         if item["runs"] >= self.policy["step-runs"]:
             # Earlier runs of this step ended without a decision (no valid result, or a stop
             # after it): never pay for another.
@@ -491,8 +524,16 @@ class Tick:
         if why:
             self.escalate(number, item, "needs-decision", f"The factory did not run `{prompt}`: {why}.", kind=kind)
             return
+        if state == "resolving" and item.get("approved"):
+            plan = self.plan_comment(self.forge.call("issue", "view", str(number)))
+            if plan is None or digest(plan["body"]) != item["approved"]:
+                item.pop("approved")
+                self.escalate(number, item, "needs-decision", "The approved plan comment changed, or a newer "
+                              "one was posted, after the approval; the factory did not run the step.")
+                return
         self.git("checkout", "-q", "--detach", f"origin/{self.main}")
         item["runs"] += 1
+        item["step_at"] = now()
         self.save()
         block, cost = self.driver(prompt, state, self.policy["usd-per-step"], self.ws)
         spent = f" (cost {cost:.2f} USD)" if isinstance(cost, (int, float)) else ""
@@ -525,6 +566,7 @@ class Tick:
                               f"this issue.\n\n{summary}")
                 return
             item["pr"], item["runs"] = pr, 0
+            item.pop("plan", None), item.pop("approved", None)
             item["state"] = "accepting" if verdict == "MERGED" else "pr-open"
             self.save()
             if verdict == "MERGED":
@@ -542,6 +584,19 @@ class Tick:
             self.forge.comment(number, f"The factory's acceptance check passed on the merged PR #{item['pr']}.\n\n{summary}")
             self.labels(number, add=[DONE], remove=[PR_OPEN])
             self.notes.append(f"#{number}: done.")
+        elif state == "resolving" and verdict == "STOPPED" and block["escalate"] == "plan-approval":
+            plan = self.plan_comment(self.forge.call("issue", "view", str(number)), since=item.get("step_at", ""))
+            if plan is None:
+                self.escalate(number, item, "needs-decision", f"`{prompt}` asked for a plan approval but posted "
+                              f"no comment headed `{PLAN_MARK}`.\n\n{summary}")
+                return
+            item["plan"] = digest(plan["body"])
+            item.pop("approved", None)
+            self.escalate(number, item, "plan-approval",
+                          f"`{prompt}` posted its plan in the comment headed `{PLAN_MARK}` and waits for "
+                          f"approval. Removing `{NEEDS_HUMAN}` approves that comment as it stands then; if it "
+                          f"changes later, or the step's plan departs from it, the factory asks again.\n\n{summary}",
+                          kind="plan")
         else:
             reason = block["escalate"] if block["escalate"] != "none" else "needs-decision"
             self.escalate(number, item, reason, f"`{prompt}` ended with {verdict}.\n\n{summary}")
