@@ -32,3 +32,5 @@ jobs:
         run: python3 -m unittest discover -s coding/skills/audit-codebase-security/scripts -p 'test_*.py' -v
       - name: Factory engine tests
         run: python3 -m unittest discover -s coding/skills/factory/scripts -p 'test_*.py' -v
+      - name: plan-loop engine tests
+        run: python3 -m unittest discover -s coding/skills/plan-loop/scripts -p 'test_*.py' -v
