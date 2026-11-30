@@ -105,6 +105,8 @@ class ReleaseHygieneTests(unittest.TestCase):
         self.assertIn("\nCopyright (c) 2026 Blackshield\n", text)
         self.assertIn("Copyright (c) 2026 shadcn (original work)", text)
         self.assertIn("Copyright (c) 2026 Blackshield (modifications)", text)
+        self.assertIn("coding/skills/verify-formal is adapted from pstack", text)
+        self.assertIn("Copyright (c) 2026 Lauren Tan (original work)", text)
 
     def test_plugin_manifests_declare_mit(self) -> None:
         for name, manifest in PLUGIN_MANIFESTS.items():
@@ -117,7 +119,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         section = text.split("## License", 1)
         self.assertEqual(len(section), 2, "README has no `## License` section")
         body = section[1]
-        for needle in ("MIT", "shadcn", "Blackshield", "LICENSE.md"):
+        for needle in ("MIT", "shadcn", "cursor/plugins", "Lauren Tan", "Blackshield", "LICENSE.md"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, body)
 
