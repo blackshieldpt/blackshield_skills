@@ -238,7 +238,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         coding_manifest = json.loads(read(PLUGIN_MANIFESTS["coding"]))
         self.assertEqual(
             coding_manifest["version"],
-            "0.36.0",
+            "0.37.0",
             "coding plugin version changed; update the release with the tests",
         )
         review = REPO_ROOT / "coding" / "skills" / "review" / "SKILL.md"
@@ -250,7 +250,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         reconcile = REPO_ROOT / "coding" / "skills" / "reconcile-plans" / "SKILL.md"
         self.assertEqual(
             frontmatter(reconcile).get("version"),
-            "0.3.0",
+            "0.4.0",
             "reconcile-plans version changed; update the release with the tests",
         )
         improve = REPO_ROOT / "coding" / "skills" / "improve" / "SKILL.md"
@@ -274,7 +274,7 @@ class ReleaseHygieneTests(unittest.TestCase):
         execute_plan = REPO_ROOT / "coding" / "skills" / "execute-plan" / "SKILL.md"
         self.assertEqual(
             frontmatter(execute_plan).get("version"),
-            "0.2.0",
+            "0.3.0",
             "execute-plan version changed; update the release with the tests",
         )
 

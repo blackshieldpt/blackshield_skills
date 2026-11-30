@@ -16,6 +16,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLOSING_THE_LOOP = REPO_ROOT / "coding" / "skills" / "improve" / "references" / "closing-the-loop.md"
 PLAN_TEMPLATE = REPO_ROOT / "coding" / "skills" / "improve" / "references" / "plan-template.md"
@@ -23,6 +25,9 @@ PLANS_INDEX = REPO_ROOT / "plans" / "README.md"
 RECONCILE_SKILL = REPO_ROOT / "coding" / "skills" / "reconcile-plans" / "SKILL.md"
 EXECUTE_SKILL = REPO_ROOT / "coding" / "skills" / "execute-plan" / "SKILL.md"
 IMPROVE_SKILL = REPO_ROOT / "coding" / "skills" / "improve" / "SKILL.md"
+PLAN_LOOP_SKILL = REPO_ROOT / "coding" / "skills" / "plan-loop" / "SKILL.md"
+PLAN_LOOP_ENGINE = REPO_ROOT / "coding" / "skills" / "plan-loop" / "scripts" / "loop.py"
+PLAN_LOOP_EVALS = REPO_ROOT / "coding" / "evals"
 INDEX_ENV = "PLAN_BACKLOG_INDEX"
 
 STATUS_VALUES = {"TODO", "IN PROGRESS", "DONE", "BLOCKED", "REJECTED", "SUPERSEDED"}
@@ -664,6 +669,115 @@ class ImproveFormalCheckTest(unittest.TestCase):
         end = self.text.index("**Before reporting the plans, invoke `coding:review-plan`")
         self.assertIn("**A formal check when the change involves an interleaving**",
                       self.text[start:end])
+
+
+class PlanLoopUnattendedTest(unittest.TestCase):
+    """The plan skills answer the plan-loop driver, and the loop's own skill matches its engine."""
+
+    HARD_RULE_1 = (
+        "1. **Never modify source code yourself, and never merge, push, or commit to the user's "
+        "branch.** The executor edits code in its own worktree; you dispatch, review, and render "
+        "a verdict. The only files you may change live under the plans directory. Merging is the "
+        "user's decision; for `review-merged`, ask the user for an integration branch rather than "
+        "building one."
+    )
+
+    def test_execute_plan_under_a_driver(self) -> None:
+        text = normalise(read(EXECUTE_SKILL))
+        for phrase in (
+            "`Driver: coding:plan-loop. Base commit: <sha>.`",
+            "Branch the executor from that base commit, not from `Planned at`",
+            "`git checkout -B <plan branch> <sha>`",
+            "you never invoke it from this run",
+            "`sha:<its full 40-character commit>`",
+            "a BLOCK returns `stop-condition` when the executor hit one of the plan's STOP conditions",
+            "escalate `injection`",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(normalise(phrase), text)
+
+    def test_driver_lines_match_the_engine(self) -> None:
+        engine = read(PLAN_LOOP_ENGINE)
+        base = re.search(r"Driver: coding:plan-loop\. Base commit: \{(\w+)\}\.", engine)
+        nxt = re.search(r"Driver: coding:plan-loop\. Next plan: \{(\w+)\}\.", engine)
+        self.assertIsNotNone(base)
+        self.assertIsNotNone(nxt)
+        line = base.group(0).replace("{" + base.group(1) + "}", "<sha>")
+        self.assertIn(line, read(EXECUTE_SKILL))
+        line = nxt.group(0).replace("{" + nxt.group(1) + "}", "<NNN>")
+        self.assertIn(line, read(RECONCILE_SKILL))
+
+    def test_hard_rule_1_unchanged(self) -> None:
+        text = read(EXECUTE_SKILL)
+        start = text.index("1. **Never modify source code yourself")
+        end = text.index("\n2. **", start)
+        self.assertEqual(normalise(text[start:end]), normalise(self.HARD_RULE_1))
+
+    def test_reconcile_with_nobody_to_ask(self) -> None:
+        text = normalise(read(RECONCILE_SKILL))
+        for phrase in (
+            "`Driver: coding:plan-loop. Next plan: <NNN>.`",
+            "set the sha in its Drift-check line to the new `Planned at`",
+            "one of its dependencies has regressed",
+            "goes in the summary of a `DONE` result",
+            "never rewrite or reject a `BLOCKED` row under the driver",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(normalise(phrase), text)
+
+    def test_plan_loop_skill_covers_the_cli(self) -> None:
+        engine = read(PLAN_LOOP_ENGINE)
+        commands = re.findall(r'add_parser\("([a-z-]+)"', engine)
+        flags = re.findall(r'add_argument\("(--[a-z-]+)"', engine)
+        self.assertTrue(commands)
+        self.assertTrue(flags)
+        skill = read(PLAN_LOOP_SKILL)
+        for name in commands + flags:
+            with self.subTest(name=name):
+                self.assertIn(name, skill)
+
+    def test_plan_loop_skill_permissions(self) -> None:
+        text = normalise(read(PLAN_LOOP_SKILL))
+        for phrase in (
+            "PLAN_LOOP_CLAUDE_ARGS",
+            "PLAN_LOOP_STEP_TIMEOUT",
+            "not a security boundary",
+            "Never set `PLAN_LOOP_CLAUDE_ARGS` yourself",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_plan_loop_eval_cases(self) -> None:
+        strings = {
+            name: f'"skill": "{name}"'
+            for name in (
+                "coding:plan-loop", "coding:execute-plan", "coding:reconcile-plans",
+                "coding:review-plan", "coding:improve", "loop",
+            )
+        }
+
+        def graders(case: str) -> list:
+            data = yaml.safe_load(read(PLAN_LOOP_EVALS / case / "case.yaml"))
+            return [g for g in data["graders"] if g.get("tool") == "Skill"]
+
+        def hits(grader: dict, name: str) -> bool:
+            return re.search(grader["input_match"], strings[name]) is not None
+
+        fires = graders("plan-loop-fires-on-backlog-run")
+        firing = [g for g in fires if g.get("min", 0) >= 1]
+        self.assertTrue(firing)
+        for g in firing:
+            for name in strings:
+                self.assertEqual(hits(g, name), name == "coding:plan-loop", (g["name"], name))
+        forbidding = [g for g in fires if g.get("max") == 0]
+        self.assertFalse([g["name"] for g in forbidding if hits(g, "coding:plan-loop")])
+        for name in strings:
+            if name != "coding:plan-loop":
+                self.assertTrue(any(hits(g, name) for g in forbidding), name)
+
+        silent = graders("plan-loop-silent-on-one-plan")
+        self.assertTrue(any(g.get("max") == 0 and hits(g, "coding:plan-loop") for g in silent))
+        self.assertTrue(any(g.get("min", 0) >= 1 and hits(g, "coding:execute-plan") for g in silent))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 ---
 name: reconcile-plans
 description: "This skill should be used when the user asks to \"reconcile the plans\", \"update the plan backlog\", \"what's the status of the plans\", \"which plans are done\", \"refresh the plans\", or \"what can be executed next\" — plans written by coding:improve under plans/ (or advisor-plans/). It processes what happened since the last session: verifies DONE plans (merged or approved-but-unintegrated), investigates BLOCKED ones, flags stale IN PROGRESS, refreshes drifted TODOs, retires findings fixed independently, and reports audit-coverage gaps. Never edits source code. Not for running a new audit (coding:improve) or executing a plan (coding:execute-plan)."
-version: 0.3.0
+version: 0.4.0
 ---
 
 <!-- Adapted from shadcn/improve (MIT, see ../improve/LICENSE.md). -->
@@ -48,7 +48,21 @@ These carry the numbering of `coding:improve`'s rules, which the references cite
 excerpts, and stamp the new `Planned at` from `git rev-parse --short HEAD` and `date +%F`
 — run them, don't recall them — and reset its `Premise verified` to `pending`, since
 the premise it attacked may no longer be the plan's. A plan whose approach changed fundamentally gets a new
-number, monotonic with the index.
+number, monotonic with the index. Set the sha in the plan's Drift-check line to the new `Planned at` too, keeping the line's
+form.
+
+**With nobody to ask.** When the
+invocation text ends with the line `Driver: coding:plan-loop. Next plan: <NNN>.`, never stop to
+ask. Change only what needs no person: refresh plan `<NNN>`, record merges, refresh drifted
+`TODO` plans; never rewrite or reject a `BLOCKED` row under the driver (a person decides those —
+report them as flags). When you refresh a plan, also set the sha in its Drift-check line to the
+new `Planned at`, keeping the line in the template's exact form (the driver and the executor
+both run that line). Report STOPPED, naming
+the plan and the question, only when plan `<NNN>` cannot be refreshed without a person's decision
+or one of its dependencies has regressed; everything else you would flag to the user (a stale
+`IN PROGRESS` row, a `BLOCKED` row, an unpushed, unverified or regressed plan elsewhere) goes in
+the summary of a `DONE` result with escalate `none`, flags first; the driver prints its first
+500 characters at the end of the run.
 
 ## Report
 
