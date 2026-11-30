@@ -91,14 +91,34 @@ ready-to-copy example.
   *Triggers:* "check that issue N works now that it is merged", "which merge broke main", "is main
   ready to release".
 
-- **`verify-formal`** checks one promise the code makes with a TLA+ model (checked by TLC) or a
-  Go fuzz target. `assess` rates where a model beats a test and builds nothing. `create` builds
-  the check, proves it can fail, replays every counterexample against the real code, and leaves
-  a project-local verify skill with a `check.sh` that fails once the covered code changes. It
-  never edits product code. TLC needs Java 11+; the pinned jar is downloaded and checksummed on
-  first use. After editing the scripts, run `sh coding/skills/verify-formal/scripts/selftest.sh`.
-  *Triggers:* "model-check this race", "can these two requests interleave badly", "is this worth
-  formal verification".
+- **`verify-formal`** checks one promise the code makes, such as "a seat is never sold twice"
+  or "this parser never panics", with a check that explores every case within a bound instead of
+  the few a test picks. Adapted from pstack's `create-formal-verification-skill`
+  ([cursor/plugins](https://github.com/cursor/plugins), MIT). Two modes:
+  - `assess [<path or area>]` reads the code and rates where a model beats a test: is there an
+    interleaving or an input space that tests rarely reach, and what breaks if the promise does?
+    It builds nothing.
+  - `create [<area | bug | file:line>]` verifies one promise. Concurrent requests, goroutines,
+    instances or retries get a TLA+ model checked by TLC, in any language; a property of a Go
+    function over every input gets a Go native fuzz target. Before trusting a pass it breaks the
+    model on purpose to show the check can fail, a fresh-context refuter compares the model
+    with the code, and every counterexample is replayed against the real code. It leaves
+    `verification/<area>/` with a `check.sh`, and a project-local `verify-<area>` skill that tells
+    the next agent how to re-check a change; `check.sh` fails once the code it covers changes.
+
+  Each property ends as **HOLDS** (within the stated bounds), **FINDING** (replayed, and it
+  breaks a promise the issue or docs state), **UNDECIDED** (replayed, but nothing says whether
+  the promise covers it: a person decides), **DOCUMENTED LIMITATION** (only in a setup the docs
+  exclude) or **NOT RUN** with the reason. NOT RUN is never a pass. It never edits product code,
+  commits or pushes, and it installs or downloads nothing without your yes. `resolve-issue`
+  runs `create` in phase 4 when its plan names an interleaving, on its own branch; `improve`
+  runs `assess` for such a finding and, when a model is worth it, writes a `create` step into the
+  plan. Languages other than Go get no fuzz target, and properties that need every size, not a
+  bound, are out of scope. TLC needs Java 11+; the pinned `tla2tools.jar` (v1.7.4) is downloaded
+  and checksummed on first use, or read from `TLA2TOOLS_JAR`. Fuzzing needs Go. After editing
+  the scripts, run `sh coding/skills/verify-formal/scripts/selftest.sh`.
+  *Triggers:* "model-check this race", "can these two requests interleave badly", "fuzz this Go
+  function for every input", "is this worth formal verification".
 
 #### Software factory
 
@@ -374,6 +394,9 @@ commands are Claude Code-only.
 MIT; see [`LICENSE.md`](LICENSE.md). Copyright © 2026 Blackshield.
 `coding/skills/improve`, `review-plan`, `execute-plan` and `reconcile-plans` are adapted
 from [`shadcn/improve`](https://github.com/shadcn/improve) (MIT, copyright © 2026 shadcn);
+`coding/skills/verify-formal` is adapted from pstack's `create-formal-verification-skill` in
+[`cursor/plugins`](https://github.com/cursor/plugins) (MIT, copyright © 2026 Lauren Tan).
 Blackshield's changes to them are modifications, copyright © 2026 Blackshield. The other
-skills are Blackshield's own work. `coding/skills/improve/LICENSE.md` carries the upstream
-MIT terms with both copyright lines, annotated as original work and modifications.
+skills are Blackshield's own work. `coding/skills/improve/LICENSE.md` and
+`coding/skills/verify-formal/LICENSE.md` carry the upstream MIT terms with both copyright lines,
+annotated as original work and modifications.
