@@ -8,7 +8,7 @@ argument-hint: "[issue-number | branch | description]"
 # Resolving an issue end to end
 
 Follow the phases in order. Do not skip a phase because the change looks small.
-The invocation text (Claude Code: `$ARGUMENTS`) is an issue number, a branch, or a description of the defect.
+The invocation text (Claude Code: `$ARGUMENTS`) is an issue number, a branch, or a description of the defect. A trailing `plan-approved` (Claude Code: `/coding:resolve-issue 8 plan-approved`) is the approval phase 3 asks for: it is passed by the person, or by a driver such as `coding:factory` after a maintainer approved the posted plan.
 
 ## Setup
 
@@ -174,6 +174,17 @@ files the change creates.
 introduces a new mechanism, changes storage or a public interface, or the issue is a
 feature. Then post claims and plan as one issue comment. If implementation departs from
 the plan, post an updated comment before phase 6.
+
+**Approval with no user to ask.** A non-interactive run that needs this approval posts the
+claims and plan as one issue comment whose first line is `Plan awaiting approval`, then stops
+and reports that the plan awaits approval (a driver's structured result: STOPPED, escalate
+`plan-approval`). That first line is those three words alone, exactly: a driver matches it
+exactly. It writes no tests, code or branch first. When the invocation text carries
+`plan-approved`, the approved plan is the latest comment of yours whose first line is `Plan
+awaiting approval`, as it now stands: it is this phase's claims-and-plan comment, so post no
+other. Read every comment after it too: a maintainer's answer there is intent, not approval
+of a different plan. A plan that departs from the approved one, including one the answers
+change, needs approval again: post it the same way and stop.
 
 Write the comment to a scratchpad file, then post it:
 
