@@ -218,7 +218,7 @@ merges.
 | `file-issue`, `resolve-issue`, `review --comment`, `improve --issues` | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`) | yes (`forge.py`; token) |
 | Plan workflows | yes | yes (`forge.py`; install `_shared`) | yes (`forge.py`; install `_shared`) | yes (`forge.py`) |
 
-The forge adapter and the harness contract live in `coding/skills/_shared/`.
+The forge adapter, the harness contract and the headless step driver live in `coding/skills/_shared/`.
 `review` PR reads and the `reconcile-plans` PR fallback run through the adapter: `gh` on GitHub, the
 REST API on Forgejo/Gitea. On Forgejo/Gitea the reconcile fallback can confirm a merge but never proves
 its absence: an empty list there leaves the plan unverified. On OpenCode and Codex they also need `_shared` installed beside the skills,
@@ -311,7 +311,7 @@ done
 The block is idempotent and runs in a subshell, so an `exit 1` cannot close your terminal.
 
 - `-sfn` replaces an existing link, and the loop aborts if a folder has no `SKILL.md`.
-- `coding/skills/_shared` (the forge adapter and harness contract) is not a skill. It is
+- `coding/skills/_shared` (the forge adapter, the harness contract and the step driver) is not a skill. It is
   linked after the loop as `$DEST/_shared`, because coding skills resolve
   `../_shared/forge.py`. The block refuses to replace a `$DEST/_shared` that is not a link;
   if that name collides with another collection's `_shared`, use a separate `DEST`.

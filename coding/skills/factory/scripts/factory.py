@@ -16,15 +16,19 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 HERE = Path(__file__).resolve().parent
 FORGE = HERE.parent.parent / "_shared" / "forge.py"
+CLAUDE_STEP = HERE.parent.parent / "_shared" / "claude_step.py"
+claude_step = types.ModuleType("claude_step")
+claude_step.__file__ = str(CLAUDE_STEP)
+exec(compile(CLAUDE_STEP.read_bytes(), str(CLAUDE_STEP), "exec", dont_inherit=True), claude_step.__dict__)
 
 KIND = "factory:fix"
 PR_OPEN = "factory:pr-open"
@@ -172,57 +176,13 @@ STEP_RULE = (
 )
 
 
-RESUME_PROMPT = (
-    "Your last reply ended this step's turn before you returned a finished result: an unattended "
-    "run ends at the first reply with no tool call. If the skill had stopped under its own stop "
-    "rules, return the same structured result again. Otherwise carry on with the skill from where "
-    "you were, through every remaining phase, and return the structured result when it has finished."
-)
+RESUME_PROMPT = claude_step.RESUME_PROMPT
 
 
 def drive(prompt: str, state: str, usd: float, cwd: Path) -> tuple[Optional[dict], Optional[float]]:
-    """Run one step; a STOPPED result is resumed once in the same session, within the budget left.
-    Returns (structured output or None, cost)."""
-    block, cost, session = run_claude(["-p", prompt], state, usd, cwd)
-    left = usd - (cost or 0)
-    if block is not None and block["verdict"] == "STOPPED" and session and left > 0:
-        again, more, _ = run_claude(["-p", RESUME_PROMPT, "--resume", session], state, left, cwd)
-        if isinstance(more, (int, float)):
-            cost = (cost or 0) + more
-        block = again if again is not None else block
-    return block, cost
-
-
-def run_claude(args: list[str], state: str, usd: float,
-               cwd: Path) -> tuple[Optional[dict], Optional[float], Optional[str]]:
-    """Run `claude` once in its own process group. Returns (structured output or None, cost, session id)."""
-    cmd = ["claude", *args, "--append-system-prompt", STEP_RULE, "--output-format", "json",
-           "--json-schema", json.dumps(schema_for(state)), "--max-budget-usd", str(usd),
-           *shlex.split(os.environ.get("FACTORY_CLAUDE_ARGS", ""))]
-    timeout = int(os.environ.get("FACTORY_STEP_TIMEOUT", "3600"))
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            stdin=subprocess.DEVNULL, text=True, start_new_session=True)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        out = None
-    finally:
-        try:
-            os.killpg(proc.pid, 9)  # the step's tests and apps go with it
-        except ProcessLookupError:
-            pass
-        proc.wait()
-    try:
-        data = json.loads(out or "")
-    except json.JSONDecodeError:
-        return None, None, None
-    if isinstance(data, list):  # --verbose prints every message; the last result counts
-        data = next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), {})
-    if not isinstance(data, dict):
-        return None, None, None
-    block, session = data.get("structured_output"), data.get("session_id")
-    return ((block if valid(block, state) else None), data.get("total_cost_usd"),
-            session if isinstance(session, str) and session else None)
+    """Run one factory step (see claude_step.drive)."""
+    return claude_step.drive(prompt, schema_for(state), lambda b: valid(b, state), STEP_RULE, usd, cwd,
+                             "FACTORY_CLAUDE_ARGS", "FACTORY_STEP_TIMEOUT")
 
 
 def when(stamp: Any) -> datetime.datetime:
