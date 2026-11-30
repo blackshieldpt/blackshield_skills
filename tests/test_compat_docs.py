@@ -498,11 +498,11 @@ class CompatibilityDocsTest(unittest.TestCase):
         self.assertGreaterEqual(calls, 48)
         self.assertGreaterEqual(len(carriers), 7, carriers)
 
-    def test_shared_directory_is_documentation_and_adapter_only(self):
+    def test_shared_directory_is_docs_adapter_and_step_driver_only(self):
         shared = sorted(
             path.name for path in (CODING / "_shared").iterdir() if path.is_file()
         )
-        self.assertEqual(shared, ["forge.py", "harness.md"])
+        self.assertEqual(shared, ["claude_step.py", "forge.py", "harness.md"])
 
 
 if __name__ == "__main__":
