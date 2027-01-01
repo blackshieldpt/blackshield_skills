@@ -4,6 +4,54 @@ Part of the Blueprint skill. Section numbers (`§N.N`) are the cross-reference a
 
 ## 6. Service Layer
 
+### 6.0 New projects: dbx and gohan
+
+**New projects use `dbx` repositories and the `gohan` query builder, not `db.Repository` and `goqu`.** `dbx` is in core since v0.17.0. The `db` repositories, `db/qb` and
+`goqu` are the legacy layer, kept for existing code: the repository, query and update examples in the rest of this skill show that layer. In a project that
+already uses it, follow its style, and move a repository at a time only when asked (`docs/db/migrating-to-dbx.md` in the Blueprint repository).
+`db.SqlClient`, the providers and the migrations are the same for both.
+
+```go
+type Product struct {
+    ID     int64  `json:"id" db:"id_product,auto"` // auto: set by the database
+    Name   string `json:"name" db:"name"`
+    Status int    `json:"status" db:"status"`
+}
+
+type ProductService struct {
+    repo   *dbx.Repository[Product]
+    logger *log.Logger
+}
+
+func NewProductService(conn *db.SqlClient, logger *log.Logger) (*ProductService, error) {
+    if logger == nil { logger = log.New("svcProduct") }
+    q, err := dbx.FromClient(conn)
+    if err != nil { return nil, err }
+    repo, err := dbx.NewRepository[Product](q, "product")
+    if err != nil { return nil, err }
+    return &ProductService{repo: repo, logger: logger}, nil
+}
+
+func (s *ProductService) ListActive(ctx context.Context) ([]*Product, error) {
+    return s.repo.List(ctx, s.repo.Select().
+        Where(gohan.Col("status").Eq(1)).
+        OrderBy(gohan.Col("name").Asc()).
+        Limit(100))
+}
+
+func (s *ProductService) Get(ctx context.Context, id int64) (*Product, error) {
+    p, err := s.repo.GetBy(ctx, map[string]any{"id_product": id})
+    if errors.Is(err, dbx.ErrNotFound) { return nil, nil } // nil for not-found
+    return p, err
+}
+```
+
+- Each call takes its own `ctx`, so a cancelled request cancels its query (`db.NewRepository` keeps one for its life).
+- Start a custom query from `s.repo.Select()`, not `gohan.From(table)`: that renders `SELECT *`.
+- Build every query the builder can express. `gohan.Raw("…", args)` covers an operator it lacks; its text never comes from input.
+- In a comparison a string is a value: `Eq("name")` compares with the text, `Eq(gohan.Col("name"))` with the column.
+- Upserts, transactions, PATCH, grids and cursor pagination: `docs/db/dbx.md` and `docs/db/gohan.md` in the Blueprint repository.
+
 ### 6.1 Repository Pattern
 
 **Direct repository** — simpler services hold `db.Repository` directly:

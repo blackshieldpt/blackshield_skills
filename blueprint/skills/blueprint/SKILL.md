@@ -1,7 +1,7 @@
 ---
 name: blueprint
 description: "Guidelines for building Go applications on the Blueprint framework (github.com/oddbit-project/blueprint) and GoAuth authentication library (github.com/blackshieldpt/goauth). Covers architecture, providers, HTTP API patterns, database access, authentication, testing, migrations, error handling, and style rules. Use when code imports github.com/oddbit-project/blueprint or github.com/blackshieldpt/goauth, or user mentions Blueprint framework, Blueprint provider, Blueprint container, or GoAuth, including scaffolding a new Blueprint service. Skip for non-Go work, Go projects on another framework, and other things named Blueprint (Flask Blueprints, Unreal Engine Blueprints, Laravel Schema Blueprint, Blueprint.js, API Blueprint, design blueprints)."
-version: 1.3.0
+version: 1.4.0
 ---
 
 # Blueprint
@@ -40,7 +40,8 @@ Load the file for the area the task touches.
 | Kafka (franz-go) | `github.com/oddbit-project/blueprint/provider/franz` |
 | NATS / etcd / S3 / SMTP | `github.com/oddbit-project/blueprint/provider/{nats,etcd,s3,smtp}` |
 | HMAC auth | `github.com/oddbit-project/blueprint/provider/hmacprovider` |
-| SQL builder | `github.com/doug-martin/goqu/v9`; updates via `github.com/oddbit-project/blueprint/db/qb` |
+| SQL builder, new projects | `github.com/oddbit-project/gohan`, through the `github.com/oddbit-project/blueprint/dbx` repositories (service-layer §6.0) |
+| SQL builder, existing `db` code | `github.com/doug-martin/goqu/v9`; updates via `github.com/oddbit-project/blueprint/db/qb` |
 | Logging | Zerolog via `github.com/oddbit-project/blueprint/log` |
 | Auth | `github.com/blackshieldpt/goauth` (JWT + Argon2); store `github.com/blackshieldpt/goauth/store/pgstore`; HTTP helpers `github.com/oddbit-project/blueprint/provider/httpserver/auth` (import as `bpauth` beside the project's own `auth/` package) |
 | Metrics | `github.com/prometheus/client_golang` |
@@ -172,7 +173,8 @@ Struct tags on records, e.g. `` `json:"categoryId" db:"fk_category"` ``:
 `IsAdmin()` guard for admin → `httpserver.ValidateJSON(g, &req)` for bodies → call
 `s.svc.*` → `response.Success(g, data)` or a domain error helper mapping sentinels to HTTP.
 
-**New service** — `service/{domain}.go` struct with `db.Repository` fields + `*log.Logger`;
+**New service** — `service/{domain}.go` struct with `*dbx.Repository[T]` fields in a new project (service-layer §6.0), `db.Repository` in one that
+already uses `db`, + `*log.Logger`;
 `NewXxxService(ctx context.Context, conn *db.SqlClient, logger *log.Logger)`; register
 in `ServiceContext` / `NewServiceContext()`; records in `pkg/entity/{domain}.go` with
 `json`/`db`/`goqu` tags; sentinels as `utils.Error()` constants; testify + testcontainers

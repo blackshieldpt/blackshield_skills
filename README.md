@@ -20,7 +20,7 @@ through [GoAuth](https://github.com/blackshieldpt/goauth) (JWT + Argon2). Covers
 - Application lifecycle (New → Build → Start), project structure and conventions
 - Providers: SMTP, S3, TLS, NATS, the buffered ClickHouse writer, PostgreSQL records
 - HTTP APIs with Gin
-- Database access with the GOQU query builder, and migrations
+- Database access with `dbx` and the gohan query builder (GOQU in existing code), and migrations
 - Testing with testify suites and testcontainers
 - Error handling and logging with Zerolog
 
