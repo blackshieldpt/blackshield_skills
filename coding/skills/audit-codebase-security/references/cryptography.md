@@ -9,6 +9,7 @@ to `vulnerability-taxonomy.md`; pick one per finding using its overlap table.
 
 - [Applicability](#applicability)
 - [Recommendations](#recommendations)
+  - [OWASP and NSA guidance](#owasp-and-nsa-guidance)
   - [Primitives and libraries](#primitives-and-libraries)
   - [Nonces and IVs](#nonces-and-ivs)
   - [AEAD associated data and streaming](#aead-associated-data-and-streaming)
@@ -31,11 +32,58 @@ Locate wrappers with harmless names (`seal`, `box`, `codec`, `envelope`, `vault`
 
 ## Recommendations
 
+### OWASP and NSA guidance
+
+Find out which standard the project must meet before recommending algorithms.
+
+**OWASP** is the baseline for every application. Cite the ASVS 5.0 requirement beside the
+taxonomy ID when the user wants a compliance view:
+
+| ASVS 5.0 | Requires |
+|---|---|
+| 11.1.1, 11.1.2 | a key lifecycle policy; an inventory of keys, algorithms, and certificates |
+| 11.1.4 | a migration plan to post-quantum cryptography |
+| 11.2.2 | algorithms, key sizes, keys, and passwords that can be replaced, and data re-encrypted |
+| 11.2.3 | at least 128 bits of security: RSA from 3072 bits, curves from 256 bits |
+| 11.2.4, 11.2.5 | constant-time operations; failures that reveal nothing (padding oracles) |
+| 11.3.1 to 11.3.5 | no ECB or PKCS#1 v1.5 encryption; authenticated encryption; single-use nonces; encrypt-then-MAC |
+| 11.4.2, 11.4.4 | a password hash, and a password-based KDF, with current parameters |
+| 11.5.1 | CSPRNG values with at least 128 bits of entropy; a UUID does not meet this |
+| 12.1 to 12.3 | TLS 1.2 or later with 1.3 preferred, no plaintext fallback, certificates validated, internal services included |
+
+Parameters change: take them from the OWASP cheat sheets (Password Storage, Cryptographic
+Storage, Key Management, Transport Layer Security) rather than from memory. OWASP's TLS
+cheat sheet also retires standalone P-256 and X25519.
+
+**NSA CNSA 2.0** is mandatory for US National Security Systems and their suppliers, and a
+strict target elsewhere. It allows only these:
+
+| Use | Algorithm |
+|---|---|
+| Symmetric encryption | AES-256 |
+| Hash | SHA-384 or SHA-512 |
+| Key establishment | ML-KEM-1024, at every classification level |
+| Signatures | ML-DSA-87, at every classification level |
+| Firmware and software signing | LMS or XMSS as well as ML-DSA-87 |
+
+- Anything not listed is not approved, which does not mean it is broken: ChaCha20,
+  SHA-256, SLH-DSA, ML-KEM-768, ML-DSA-65, and, at the end of the transition, RSA and
+  every elliptic curve.
+- NSA does not require hybrids. Its TLS 1.3 profile (`draft-becker-cnsa2-tls-profile`)
+  accepts `MLKEM1024` alone, ML-DSA-87 certificates, and `TLS_AES_256_GCM_SHA384`, so a
+  hybrid group is not a CNSA 2.0 connection. Use the hybrid everywhere else.
+- Take the transition dates from NSA's current CNSA 2.0 documents: they differ by
+  product type.
+
+A gap against ASVS or CNSA 2.0 is a compliance gap. Report it as one only when the
+project claims the standard or the user asks; it is not by itself a vulnerability.
+
 ### Primitives and libraries
 
 - Use a maintained high-level library (libsodium and bindings, Tink, the platform's
   AEAD API, the language's standard `crypto` package); hand-assembled primitives are
-  where composition bugs live.
+  where composition bugs live. For new public-key code check what the high-level API
+  picks: libsodium's `crypto_box` and `crypto_sign` use X25519 and Ed25519.
 - Encrypt with an AEAD: XChaCha20-Poly1305, AES-256-GCM, ChaCha20-Poly1305, or a
   nonce-misuse-resistant mode (AES-GCM-SIV) when nonce uniqueness is hard to ensure.
 - MAC with HMAC-SHA-256/512 or keyed BLAKE2; never `hash(secret || message)` over
@@ -43,6 +91,12 @@ Locate wrappers with harmless names (`seal`, `box`, `codec`, `envelope`, `vault`
 - Prefer post-quantum algorithms where both sides support them: ML-KEM for key
   establishment, ML-DSA for signatures, SLH-DSA for long-lived signatures whose size
   and speed do not matter (it is not in CNSA 2.0).
+- Use ML-KEM-1024 and ML-DSA-87 by default; ML-KEM-768 is sound outside CNSA 2.0. A
+  tampered ML-KEM ciphertext yields a different key, not an error, so confirm the key or
+  use it in an AEAD. A KEM does not authenticate the peer: do that separately. Keep the
+  library's input checks, and in a hybrid feed both secrets to one KDF.
+- Never let a stateful LMS or XMSS key reuse a one-time key, including after a restore
+  from backup or on a second signer: reuse allows forgery.
 - Otherwise use P-384, for ECDH and for ECDSA through a library that derives nonces
   safely (RFC 6979 or hedged), rather than Ed25519, X25519, or P-256; RSA only at 4096
   bits, with PSS for signatures and OAEP for encryption.
@@ -79,6 +133,12 @@ Locate wrappers with harmless names (`seal`, `box`, `codec`, `envelope`, `vault`
 - Encode AD unambiguously (fixed-width integers, length-prefixed strings, a version
   label); the reader takes context (ID, tenant, purpose, expected key version) from
   trusted state, and envelope header bytes go into AD only as data being authenticated.
+- Require the full 16-byte tag: an API that takes the tag length from its input accepts a
+  short, guessable one (Node before 26 when `authTagLength` is not set). Use no plaintext
+  until finalization succeeds.
+- AES-GCM and ChaCha20-Poly1305 do not commit to the key: one ciphertext can open under
+  several. Where keys come from passwords, or an attacker influences which key is tried,
+  add a key commitment.
 - Chunked data needs index binding to stop reorder and duplication, and a final-chunk
   marker or authenticated total to stop truncation; libsodium `secretstream` and
   STREAM provide both only if the reader requires the final tag, rejects end of input
@@ -110,17 +170,22 @@ Locate wrappers with harmless names (`seal`, `box`, `codec`, `envelope`, `vault`
 - Hash passwords with Argon2id (OWASP minimums such as m=19 MiB t=2 or m=46 MiB t=1,
   p=1; RFC 9106 m=64 MiB t=3 p=4), scrypt (N=2^17, r=8, p=1), bcrypt (cost 10 or
   more, input at most 72 bytes), or PBKDF2 (600,000 iterations with HMAC-SHA-256,
-  210,000 with HMAC-SHA-512).
+  220,000 with HMAC-SHA-512); these are OWASP's values.
 - Use a unique random salt of 16 bytes or more per hash; add a pepper kept outside
   the database (HMAC the input or encrypt the hash) for defense in depth.
 - Bound password length before hashing, and handle bcrypt's 72-byte truncation
-  explicitly; a pre-hash must be base64-encoded (raw digests contain NUL bytes).
+  explicitly. A pre-hash must be keyed with a pepper held outside the database and then
+  base64-encoded, as in `bcrypt(base64(HMAC-SHA-384(key=pepper, password)))`: with a plain
+  hash, digests leaked from other sites can be tried directly (password shucking), and
+  raw digests contain NUL bytes.
 - Derive keys from passwords only through a memory-hard KDF; from high-entropy
   secrets, HKDF or a keyed hash is enough.
 - Beyond the slow password hash itself, store no artifact that confirms a guess
-  cheaply offline: a fast-hashed verifier, or a key wrap under a password-derived key
-  whose successful unwrap confirms the guess. Mix a secret held outside the database
-  into such a wrap key. An unpeppered hash with the parameters above is not a finding.
+  cheaply offline: a fast-hashed verifier, or a key wrap whose key comes from the
+  password through a fast hash or far weaker parameters than those above. A wrap under a
+  key from a memory-hard KDF costs as much per guess as the password hash and is not a
+  finding, nor is an unpeppered hash with the parameters above; a secret held outside
+  the database is defense in depth for both.
 - An aPAKE such as OPAQUE (RFC 9807) keeps the password from the server and blocks
   precomputation, but a party holding both the server keys and the credential record
   can guess offline and impersonate the server to that client; seal the server keys
@@ -158,15 +223,21 @@ Locate wrappers with harmless names (`seal`, `box`, `codec`, `envelope`, `vault`
 - Keep private keys readable only by the service identity that needs them; under
   user namespaces, check the mapped UID, not the host one.
 - Pin minimum protocol versions (TLS 1.2 or later) and keep negotiation transcript-bound.
-- Prefer TLS 1.3 with a hybrid key exchange: `SecP384r1MLKEM1024`, or `X25519MLKEM768`
-  for browsers that do not offer it. Traffic recorded today under a classical exchange
-  alone can be decrypted by a future quantum computer.
+- Prefer TLS 1.3 with the hybrid group `SecP384r1MLKEM1024`, then `secp384r1` for peers
+  without it. `X25519MLKEM768` is the one exception to the X25519 rule: offer it where
+  browsers must connect. Traffic recorded today under a classical exchange alone can be
+  decrypted by a future quantum computer. Under CNSA 2.0 use `MLKEM1024` alone.
+- Go's `InsecureSkipVerify` is sound only when `VerifyConnection` checks the chain and the
+  hostname; `VerifyPeerCertificate` is not called on resumed connections. Over a network,
+  PostgreSQL clients need `sslmode=verify-full`: the default, `prefer`, accepts plaintext.
+- Keep TLS 1.3 early data (0-RTT) off for requests that change state: it can be replayed.
 
 ### Browser and client-side crypto
 
 - End-to-end encryption in a web app is only as strong as code delivery: the server
   that serves the JavaScript can serve a version that exfiltrates the password or key
-  (SRI covers third-party scripts only; native or extension clients narrow the gap).
+  (SRI does not help: the same server supplies the hashes; native or extension clients
+  narrow the gap).
 - Any XSS on the origin can use, and usually read, key material in JS memory;
   non-extractable `CryptoKey` objects stop export but not use by injected script.
 - Keep keys out of `localStorage`, URLs, query strings, and logs; a URL fragment is
@@ -237,13 +308,13 @@ OPS-11 build secrets, OPS-03 install-time defaults.
 | Constant, zero, counter-reset, or per-restart nonce under a reused key; random 96-bit nonces where repository evidence shows volume per key near 2^32 | CRYPTO-08 |
 | ECB; DES, 3DES, RC4; MD5 or SHA-1 where collision resistance is relied on; unauthenticated CBC/CTR for data an attacker can modify; RSA PKCS#1 v1.5 encryption; `hash(secret \|\| msg)` over a length-extendable hash | CRYPTO-02 |
 | Passwords stored with a fast hash, no salt, a shared salt, reversible encryption, or a work factor far below the recommendations above | CRYPTO-03 |
-| RSA or finite-field DH under 2048 bits, curves under about 128-bit security (P-192, secp160), truncated keys | CRYPTO-04 |
+| RSA or finite-field DH under 2048 bits, curves under 112-bit security (P-192, secp160), truncated keys | CRYPTO-04 |
 | Cryptographic key, pepper, or signing secret in source, images, shipped examples, or derived from constants | CRYPTO-05 |
 | Passwords or tokens the code accepts, embedded in source or artifacts | AUTHN-05 |
 | Other embedded secrets, such as outbound third-party API keys | DATA-08 |
-| TLS verification disabled in code (`verify=False`, `InsecureSkipVerify`, `rejectUnauthorized: false`, `CERT_NONE`, accept-all callbacks) or hostname check off | CRYPTO-09 |
+| TLS verification disabled in code (`verify=False`, `InsecureSkipVerify`, `rejectUnauthorized: false`, `CERT_NONE`, accept-all callbacks) or hostname check off, with nothing that replaces the check | CRYPTO-09 |
 | Plaintext connection carrying credentials or sensitive data from code, including a "secure" setting the code silently resolves to off | CRYPTO-01 |
-| Decrypting, decompressing, parsing, or acting on data before its MAC, tag, or signature is verified; verify result ignored; algorithm or key taken from the signed object | CRYPTO-10 |
+| Acting on data, or decompressing or parsing its content, before its MAC, tag, or signature is verified; AEAD tag length taken from the input; plaintext used before finalization succeeds; verify result ignored; algorithm or key taken from the signed object | CRYPTO-10 |
 | The same for authentication tokens and assertions (JWT `alg: none`, HS/RS confusion, unverified decode) | AUTHN-12 |
 | MAC or signature input built by separator join or re-serialization, or omitting a trusted field | CRYPTO-10 |
 | Updates, plugins, or downloads executed without a verified signature or pinned hash | CRYPTO-11 |
@@ -252,9 +323,9 @@ OPS-11 build secrets, OPS-03 install-time defaults.
 | Home-made protocol, KDF, or padding; one key for encryption and MAC or for two purposes without domain separation (CRYPTO-08 is for nonce reuse under one key) | CRYPTO-15 |
 | Dropping a key version still referenced by ciphertexts; plaintext root key shipped beside its wrapped form; no way to rotate or revoke a key | CRYPTO-13 |
 | Secret key material readable by other users or services | FILE-09 for modes set by code, OPS-05 for deployment |
-| `==`, `memcmp`, `strcmp`, or early-exit loop comparing a MAC, token, or digest (usually Low when the compared value is a salted slow hash) | CRYPTO-14 |
+| `==`, `memcmp`, `strcmp`, or early-exit loop comparing a MAC, token, or digest (not a finding when the compared value is a salted slow hash) | CRYPTO-14 |
 | Compression before encryption over attacker-influenced data mixed with secrets, with lengths visible to the attacker | CRYPTO-14 |
-| OIDC/OAuth `nonce`, `state`, or PKCE check missing or switchable off by the peer | SESS-06 |
+| OAuth/OIDC flow with no effective CSRF and code-injection protection (none of PKCE, OIDC `nonce`, or session-bound `state` is enforced), or a check the peer can switch off | SESS-06 |
 | Session or security tokens in logs, errors, URLs, command lines, or browser storage | SESS-04 |
 | Passwords or other credentials the system accepts, in logs, URLs, process arguments, or weakly protected stores | AUTHN-10 |
 | Keys and other secrets written to logs | DATA-02 |
@@ -286,12 +357,14 @@ bypassable defense, concrete impact, exact locations.
 
 Provable from source alone (High confidence when the path is shown):
 
-- a non-CSPRNG, constant, or reused nonce, key, or salt on a reachable path;
+- a non-CSPRNG or constant key, a nonce reused under the same key, or a constant
+  password-hash salt, on a reachable path;
 - disabled certificate or hostname verification in a code path production uses;
 - a fast or unsalted password hash, or parameters far below the recommendations;
 - a non-injective MAC input: give two different field tuples with the same encoding;
 - a missing AD field: name the two contexts between which a ciphertext moves intact;
-- parse, decompress, or decrypt before verification, or a verify result discarded;
+- content parsed, decompressed, or acted on before verification, or a verify result
+  discarded;
 - an accepted unauthenticated header or legacy format;
 - a secret written to a log, error, URL, backup, or command line.
 
@@ -314,6 +387,13 @@ Do not report:
   collision resistance against an attacker; HMAC-SHA-1 (for example TOTP) or RSA
   PKCS#1 v1.5 signatures, which are not broken;
 - random 96-bit nonces with no evidence of volume near the bound;
+- a fixed nonce under a key that encrypts one message only, a constant or absent HKDF
+  salt, or a repeated nonce in a misuse-resistant mode (AES-GCM-SIV, AES-SIV) where
+  revealing equal plaintexts is harmless;
+- parsing an envelope only to find the signature, or using a key ID to select from a
+  trusted key set with the algorithm fixed per key; decrypting with an AEAD before
+  checking an inner signature, if nothing acts on the plaintext until both pass;
+- a gap against ASVS or CNSA 2.0 in a project that does not claim the standard;
 - missing zeroization in a garbage-collected runtime;
 - AES-128 as "weak", or a library's safe default restated as a recommendation;
 - Ed25519, X25519, P-256, RSA from 2048 bits, or the absence of post-quantum algorithms
