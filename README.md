@@ -73,7 +73,8 @@ ready-to-copy example.
   component or diff, from [blackshieldpt/secscanner](https://github.com/blackshieldpt/secscanner),
   where the CVE analysis behind it lives. It profiles the repo with a bundled script, maps
   the attack surface, picks checks from a CVE-derived bug taxonomy plus JS/TS, Python, Go
-  and C/C++ packs, and reports only findings that pass its evidence gate. `--json` output is
+  and C/C++ packs and a cryptography reference, and reports only findings that pass its
+  evidence gate. `--json` output is
   checked by `scripts/validate_findings.py`. After editing the scripts, run
   `python3 -m unittest discover -s coding/skills/audit-codebase-security/scripts -p 'test_*.py'`.
   *Triggers:* "find vulnerabilities", "security audit".

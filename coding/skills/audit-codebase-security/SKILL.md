@@ -1,7 +1,7 @@
 ---
 name: audit-codebase-security
 description: "This skill should be used when the user asks to \"find vulnerabilities\", \"do a security audit\", \"audit this codebase for security\", \"is this exploitable\", \"trace attacker input to dangerous sinks\", \"check authn/authz or tenant isolation\", or \"validate this suspected security bug\" in a whole repository or one component. It profiles the repo, maps the attack surface, selects checks from a CVE-derived bug taxonomy and per-language packs (JS/TS, Python, Go, C/C++), and reports only findings that pass an evidence gate (attacker-controlled source, reachable sink, missing defense, concrete impact), with coverage and limitations. Read-only unless fixes are requested. Not for a security-only review of a branch, PR, or pending changes (coding:review with `security`, or Claude Code's built-in /security-review), a general review across all categories (coding:review), or turning findings into handoff plans for another agent (coding:improve security)."
-version: 0.2.0
+version: 0.3.0
 argument-hint: "[full | <component or weakness> | diff <range>] [--json]"
 ---
 
@@ -76,7 +76,10 @@ targeted review silently. State important exclusions and unavailable evidence.
    - `references/python.md` for Python;
    - `references/go.md` for Go;
    - `references/c-cpp.md` for C, C++, Objective-C, native extensions, or cgo.
-   For cross-language or FFI boundaries, read every applicable pack.
+   For cross-language or FFI boundaries, read every applicable pack. Read
+   `references/cryptography.md` whenever the repository implements or configures
+   cryptography: encryption at rest or in transit, key management, password
+   storage, MACs or signatures, security tokens, or TLS.
 5. **Audit in priority order.** Start with reachable external surfaces and
    high-impact boundaries. Trace sources to sinks and security invariants across
    files rather than treating suspicious API names as findings.
@@ -157,6 +160,8 @@ codebase is secure; summarize what was reviewed and what was not.
   evidence standards, severity, and confidence.
 - `references/finding-format.md`: Markdown and JSON reporting contracts.
 - `references/vulnerability-taxonomy.md`: CVE-derived bug taxonomy with stable IDs.
+- `references/cryptography.md`: cryptography recommendations, gotchas, no-nos
+  mapped to taxonomy IDs, and the evidence a crypto finding needs.
 - `references/javascript-typescript.md`: JavaScript/TypeScript source, sink, and
   framework review pack.
 - `references/python.md`: Python runtime, framework, worker, and source/sink review
