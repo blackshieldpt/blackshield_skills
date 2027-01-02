@@ -40,9 +40,12 @@ Locate wrappers with harmless names (`seal`, `box`, `codec`, `envelope`, `vault`
   nonce-misuse-resistant mode (AES-GCM-SIV) when nonce uniqueness is hard to ensure.
 - MAC with HMAC-SHA-256/512 or keyed BLAKE2; never `hash(secret || message)` over
   MD5, SHA-1, SHA-256, or SHA-512, which length extension forges.
-- Sign with Ed25519, or ECDSA P-256 through a library that derives nonces safely
-  (RFC 6979 or hedged); RSA only at 2048 bits or more, with PSS for signatures and
-  OAEP for encryption.
+- Prefer post-quantum algorithms where both sides support them: ML-KEM for key
+  establishment, ML-DSA for signatures, SLH-DSA for long-lived signatures whose size
+  and speed do not matter (it is not in CNSA 2.0).
+- Otherwise use P-384, for ECDH and for ECDSA through a library that derives nonces
+  safely (RFC 6979 or hedged), rather than Ed25519, X25519, or P-256; RSA only at 4096
+  bits, with PSS for signatures and OAEP for encryption.
 - Hash for integrity with SHA-256/SHA-512/SHA-3/BLAKE2; a hash is not a MAC.
 - Derive subkeys from a high-entropy key with HKDF or a keyed-BLAKE2 KDF, each with a
   distinct context label, so one key never serves two purposes.
@@ -155,6 +158,9 @@ Locate wrappers with harmless names (`seal`, `box`, `codec`, `envelope`, `vault`
 - Keep private keys readable only by the service identity that needs them; under
   user namespaces, check the mapped UID, not the host one.
 - Pin minimum protocol versions (TLS 1.2 or later) and keep negotiation transcript-bound.
+- Prefer TLS 1.3 with a hybrid key exchange: `SecP384r1MLKEM1024`, or `X25519MLKEM768`
+  for browsers that do not offer it. Traffic recorded today under a classical exchange
+  alone can be decrypted by a future quantum computer.
 
 ### Browser and client-side crypto
 
@@ -310,6 +316,9 @@ Do not report:
 - random 96-bit nonces with no evidence of volume near the bound;
 - missing zeroization in a garbage-collected runtime;
 - AES-128 as "weak", or a library's safe default restated as a recommendation;
+- Ed25519, X25519, P-256, RSA from 2048 bits, or the absence of post-quantum algorithms
+  as a vulnerability: they are not broken, and the preferences above are for new code.
+  Where the data must stay secret for many years, record an investigation item;
 - compression where the party that sees lengths already holds the plaintext;
 - a symmetric MAC where every key holder is equally trusted;
 - a crypto import or algorithm name with no reachable security use.
